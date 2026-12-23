@@ -62,14 +62,14 @@ Phases 1 and 2 also use a little Python.
 | 0. Boarding | You sign in, open a locked door and find out where you are | How the game works, catalogs and schemas, saves | Playable |
 | 1. Territory | You give the store data a proper home | Schemas, volumes, tables, comments, views | Playable |
 | 2. Ingestion | Files pile up, and none of them are clean | `read_files`, `COPY INTO`, Auto Loader, nested JSON, rescued data | Playable |
-| 3. Transformation | The numbers do not add up | Cleaning, joins, window functions, `MERGE` | In testing |
-| 4. Time machine | Somebody broke a table | Delta history, restore, optimization | In testing |
+| 3. Transformation | The numbers do not add up | Cleaning, joins, window functions, `MERGE` | Playable |
+| 4. Time machine | Somebody broke a table | Delta history, restore, optimization | Playable |
 | 5. Assembly line | Doing it by hand no longer scales | Declarative pipelines, data quality rules | Planned |
 | 6. Autopilot | It has to run while you sleep | Jobs, dependencies, repairing failures | Planned |
-| 7. The vault | Not everyone should see everything | Permissions, column masks, row filters | In testing |
+| 7. The vault | Not everyone should see everything | Permissions, column masks, row filters | Playable |
 | 8. Delivery | Your work goes to production | Git, tests, bundles | Planned |
 
-*Playable* phases were tested from start to finish on Free Edition. *In testing* phases are complete, but were not confirmed there yet.
+*Playable* phases were tested from start to finish on Free Edition.
 
 This is an early version. If something breaks or a mission is confusing, please [open an issue](https://github.com/madsonrick/lakehouse-quest/issues).
 
