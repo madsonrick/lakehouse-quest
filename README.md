@@ -49,13 +49,21 @@ Each mission is worth up to three stars. There are three hints: the first is fre
 
 ## Who it is for
 
-**Level: beginner to intermediate.** You need basic SQL; a little Python helps. The phases get harder as you go.
+**Level: beginner to intermediate.** The phases get harder as you go.
 
-- People starting with Databricks who already know basic SQL (`SELECT`, `WHERE`, `CREATE TABLE`)
+- People starting with Databricks who already know some SQL
 - Analysts and developers moving into data engineering
 - Anyone who wants hands-on practice while studying for the Data Engineer Associate exam. The phases follow its main topics, but this is not an official or complete course
 
-Some missions in phases 1, 2, 6 and 8 also use Python.
+**What you should know before you start**
+
+| Phases | SQL | Python |
+|---|---|---|
+| 0 to 2 | `SELECT`, `WHERE`, `CREATE TABLE` | Writing a file (one or two missions) |
+| 3 to 5 | `JOIN` (inner and left) and `GROUP BY` | None |
+| 6 to 8 | The same | Functions and simple scripts, in phases 6 and 8 |
+
+You do not need to know window functions, `MERGE`, nested data or anything specific to Databricks. That is what the game is for, and the hints show you how.
 
 ## The phases
 
