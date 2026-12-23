@@ -208,7 +208,7 @@ def test_question_bank():
     bank = engine.bank()
     assert sum(s[1] for s in bank.SECTIONS.values()) == 45
     for section, (_, amount, _, _) in bank.SECTIONS.items():
-        assert sum(q[1] == section for q in bank.EXAM) == 2 * amount        # two exams without repeats
+        assert sum(q[1] == section for q in bank.EXAM) == 3 * amount        # three exams without repeats
     assert len(bank.by_id) == len(bank.EXAM) + len(bank.QUIZ)
     for q in bank.EXAM + bank.QUIZ:
         assert len(q) == 6 and len(q[4]) == 3 and len({q[3], *q[4]}) == 4, q[0]
@@ -240,7 +240,18 @@ def test_exam_from_start_to_finish(quest, capsys):
     again.finish(anyway=True)
     assert [r["right"] for r in again.state["results"]] == [43, 0]
     again.exam()
-    assert len(again.state["test"]["ids"]) == 45                            # a third one still works
+    assert len(set(again.state["seen"]) | set(again.state["test"]["ids"])) == 135       # and so is the third
+    again.answer(" ".join(right_letters(again)))
+    again.finish()
+    missed = set(again.state["missed"])
+    assert len(missed) == 47                                                # 2 in the first and all 45 of the second
+    capsys.readouterr()
+    again.exam()                                         # nothing new is left: mistakes come back first
+    assert "(0 new to you)" in capsys.readouterr().out
+    assert len(missed & set(again.state["test"]["ids"])) == 45
+    again.answer(" ".join(right_letters(again)))
+    again.finish()
+    assert len(again.state["missed"]) == 2
 
 
 def test_exam_time_is_up(quest, capsys):

@@ -73,6 +73,7 @@ def validate_save(state):
     clean_state = {"version": SAVE_VERSION, "missions": clean, "events": [str(e) for e in events]}
     known = {q[0] for q in bank().EXAM + bank().QUIZ}       # saves made before the exam existed have none of this
     clean_state["seen"] = [i for i in state.get("seen", []) if i in known]
+    clean_state["missed"] = [i for i in state.get("missed", []) if i in known]
     clean_state["results"] = [{"date": str(r["date"]), "right": int(r["right"]), "total": int(r["total"]),
                                "sections": {str(k): [int(v[0]), int(v[1])] for k, v in r["sections"].items()}}
                               for r in state.get("results", [])]
@@ -83,7 +84,7 @@ def validate_save(state):
 
 
 def new_save():
-    return {"version": SAVE_VERSION, "missions": {}, "events": [], "seen": [], "results": []}
+    return {"version": SAVE_VERSION, "missions": {}, "events": [], "seen": [], "missed": [], "results": []}
 
 
 # ---------------------------------------------------------------- practice exam
@@ -106,13 +107,16 @@ class _Bank:
         self.by_id = {q[0]: q for q in self.EXAM + self.QUIZ}
 
 
-def draw_exam(seen, chooser):
-    """45 questions with the weights of the real exam, preferring the ones not seen yet."""
+def draw_exam(seen, missed, chooser):
+    """45 questions with the weights of the real exam.
+
+    First the ones not seen yet, then the ones answered wrong last time, then any other.
+    """
     chosen = []
     for section, (_, amount, _, _) in bank().SECTIONS.items():
         pool = [q[0] for q in bank().EXAM if q[1] == section]
         chooser.shuffle(pool)
-        pool.sort(key=lambda i: i in seen)          # stable: unseen first, in random order
+        pool.sort(key=lambda i: (i in seen, i not in missed))      # a stable sort: random inside each group
         chosen += pool[:amount]
     chooser.shuffle(chosen)
     return chosen
@@ -666,10 +670,11 @@ class Quest:
         if test is None:
             seed = random.randrange(10**9)
             test = {"kind": "exam", "seed": seed, "started": time.time(), "answers": {},
-                    "ids": draw_exam(set(self.state["seen"]), random.Random(seed))}
+                    "ids": draw_exam(set(self.state["seen"]), set(self.state["missed"]), random.Random(seed))}
             self.state["test"] = test
             self._write_save()
-            print(f"PRACTICE EXAM: {len(test['ids'])} questions, {EXAM_MINUTES} minutes. The clock is running.\n\n"
+            new = len(set(test["ids"]) - set(self.state["seen"]))
+            print(f"PRACTICE EXAM: {len(test['ids'])} questions ({new} new to you), {EXAM_MINUTES} minutes. The clock is running.\n\n"
                   "Answer with quest.answer(\"1b 2c 3a\"). You can send a few at a time, and change your mind.\n"
                   "These questions were written for this game. They are not from the real exam.")
         elif self._minutes_left(test) <= 0:
@@ -761,6 +766,8 @@ class Quest:
             self.state["results"] = (self.state["results"] + [
                 {"date": time.strftime("%Y-%m-%d"), "right": right, "total": total, "sections": sections}])[-10:]
             self.state["seen"] = sorted(set(self.state["seen"]) | set(test["ids"]))
+            wrong = {question[0] for _, question, _ in mistakes}
+            self.state["missed"] = sorted((set(self.state["missed"]) - set(test["ids"])) | wrong)
         for number, question, given in mistakes:
             print("\n" + fill(f"{number}. {question[2]}", 96, subsequent_indent="   "))
             print(fill(f"You said: {given or 'nothing'}", 96, initial_indent="   ", subsequent_indent="      "))

@@ -87,7 +87,7 @@ This is an early version. If something breaks or a mission is confusing, please 
 
 Open `exam/practice_exam` at any time. You do not need to finish the game first.
 
-- **Practice exam:** 45 multiple-choice questions in 90 minutes, with the sections and weights of the real one. At the end you see your score in each section, what to review, and an explanation of every mistake. There are 90 questions, so the second exam does not repeat the first.
+- **Practice exam:** 45 multiple-choice questions in 90 minutes, with the sections and weights of the real one. At the end you see your score in each section, what to review, and an explanation of every mistake. Each exam picks 45 out of 135 questions, so the first three do not repeat any. After that, the ones you got wrong come back first.
 - **Quizzes:** five questions at the end of each phase, from 1 to 8.
 
 All questions were written for this game, from the topics in the [official exam guide](https://www.databricks.com/learn/certification/data-engineer-associate). They are **not** real exam questions, this is not an official or complete course, and a good score does not promise that you will pass. Found a mistake in a question? Please [open an issue](https://github.com/madsonrick/lakehouse-quest/issues).

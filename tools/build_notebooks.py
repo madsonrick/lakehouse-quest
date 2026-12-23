@@ -521,7 +521,7 @@ notebook("exam/practice_exam.ipynb", [("markdown", """
 
 You do not need to finish the game first. A good way to use it:
 1. **Before you study**, to find out what to review. The result shows your score in each section, and which phases to play.
-2. **At the end**, to see how much you have learned. The questions will be different: there are enough for two exams without repeating any.
+2. **At the end**, to see how much you have learned. The questions will be different: each exam picks 45 out of 135, so the first three do not repeat any. After that, the ones you got wrong come back first.
 
 The questions were written for this game, from the topics in the [official exam guide](https://www.databricks.com/learn/certification/data-engineer-associate). **They are not real exam questions**, and a good score here does not promise that you will pass.
 """), ("code", LOADER), ("markdown", """
@@ -558,7 +558,7 @@ def silent(fn, *args):
 PHASES_TO_TEST = list(_engine.PHASES)      # or, for example, [5, 6, 8]
 
 original, report = copy.deepcopy(quest.state), {}
-report["question_bank"] = "PASS" if len(_engine.bank().EXAM) == 90 else "FAIL"
+report["question_bank"] = "PASS" if len(_engine.bank().EXAM) == 135 else "FAIL"
 print("question bank", report["question_bank"])
 try:
     quest.state = _engine.new_save()
