@@ -61,7 +61,7 @@ Each mission is worth up to three stars. There are three hints: the first is fre
 |---|---|---|
 | 0 to 2 | `SELECT`, `WHERE`, `CREATE TABLE` | A little, in two missions: writing a file and Auto Loader |
 | 3 to 5 | `JOIN` (inner and left) and `GROUP BY` | None |
-| 6 to 8 | The same | Functions and simple scripts, in phases 6 and 8 |
+| 6 to 8 | Nothing new | Functions and simple scripts, in phases 6 and 8 |
 
 You do not need to know window functions, `MERGE`, nested data or anything specific to Databricks. That is what the game is for, and the hints show you how.
 
