@@ -59,7 +59,7 @@ Each mission is worth up to three stars. There are three hints: the first is fre
 
 | Phases | SQL | Python |
 |---|---|---|
-| 0 to 2 | `SELECT`, `WHERE`, `CREATE TABLE` | Writing a file (one or two missions) |
+| 0 to 2 | `SELECT`, `WHERE`, `CREATE TABLE` | A little, in two missions: writing a file and Auto Loader |
 | 3 to 5 | `JOIN` (inner and left) and `GROUP BY` | None |
 | 6 to 8 | The same | Functions and simple scripts, in phases 6 and 8 |
 
