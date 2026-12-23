@@ -1,0 +1,128 @@
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+from pyspark.sql import SparkSession
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT / "engine"), str(ROOT / "tests")]
+import quest as engine
+from local_spark import LocalSpark
+
+
+@pytest.fixture(scope="session")
+def spark(tmp_path_factory):
+    s = (SparkSession.builder.master("local[2]")
+         .config("spark.sql.warehouse.dir", str(tmp_path_factory.mktemp("wh")))
+         .config("spark.sql.shuffle.partitions", 2).config("spark.ui.enabled", False)
+         .config("spark.sql.legacy.createHiveTableByDefault", False).getOrCreate())
+    yield s
+    s.stop()
+
+
+@pytest.fixture
+def quest(spark):
+    local = LocalSpark(spark)
+    shutil.rmtree("/Volumes/spark_catalog", ignore_errors=True)
+    for s in ["horizon_quest"] + [f"horizon_quest_p{p}" for p in engine.PHASES]:
+        local.sql(f"DROP SCHEMA IF EXISTS `spark_catalog`.`{s}` CASCADE")
+    return engine.Quest(local)
+
+
+def solve(quest, *missions):
+    for m in missions:
+        quest.play_solution(m)
+        assert quest.check(m), m
+
+
+def test_every_mission_fails_before_and_passes_after(quest):
+    for phase, info in engine.PHASES.items():
+        quest.start(phase)
+        for m in info["missions"]:
+            assert not quest.check(m), f"{m} passes without solving it"
+            quest.play_solution(m)
+            assert quest.check(m), m
+    assert quest.score() == 3 * len(engine.MISSIONS)
+    assert quest.rank() == "Lakehouse Keeper"
+
+
+def test_new_session_and_new_account(quest, spark, capsys):
+    quest.start(2)
+    solve(quest, "2.1", "2.2", "2.3")
+    again = engine.Quest(quest.spark)                    # same workspace, new session
+    assert again.is_done("2.3")
+    again.start(2)
+    assert again.check("2.3")
+    code = engine.encode_save(again.state)
+    again.uninstall(confirm=True)                        # new, empty account
+    fresh = engine.Quest(LocalSpark(spark))
+    assert not fresh.is_done("2.1")
+    fresh.load_save(code)
+    fresh.start(2)
+    assert all(fresh.check(m) for m in ("2.1", "2.2", "2.3"))
+    solve(fresh, "2.4")
+
+
+def test_common_mistakes_are_rejected(quest):
+    s = quest.spark
+    quest.start(1)
+    solve(quest, "1.1", "1.2", "1.3")
+    s.sql("CREATE TABLE stores (store_id STRING, city STRING, region STRING)")
+    assert not quest.check("1.4")
+    solve(quest, "1.4")
+    s.sql("CREATE TEMPORARY VIEW south_stores AS SELECT * FROM stores WHERE region = 'south'")
+    assert not quest.check("1.6")
+    s.sql("DROP VIEW south_stores")
+    quest.start(2)
+    s.sql(f"CREATE TABLE sales_copy AS SELECT * FROM read_files('{quest.landing(2)}/sales', header => true)")
+    assert not quest.check("2.2")                        # right rows, wrong tool
+    quest.deliver("february")
+    assert not quest.check("2.3")
+
+
+def test_hints_cost_stars_and_do_not_drop_after_solving(quest, capsys):
+    quest.start(0)
+    quest.hint("0.1"); quest.hint("0.1")
+    solve(quest, "0.1")
+    assert quest.score() == 2
+    quest.hint("0.1")
+    assert quest.score() == 2
+    assert "CREATE OR REPLACE TABLE crew" in capsys.readouterr().out
+
+
+def test_restart_only_touches_one_phase(quest):
+    quest.start(0); solve(quest, "0.1")
+    quest.start(1); solve(quest, "1.1")
+    quest.restart(1)
+    assert quest.is_done("0.1") and not quest.is_done("1.1")
+
+
+def test_broken_saves(quest):
+    code = engine.encode_save(quest.state)
+    for bad in ("", "abc", code[:-6], "0" * 8 + code[8:]):
+        with pytest.raises(ValueError):
+            quest.load_save(bad)
+    with open(quest.save_path, "w") as f:
+        f.write("{not json")
+    assert engine.Quest(quest.spark).state == engine.new_save()
+    assert os.path.exists(quest.save_path + ".broken")
+
+
+def test_uninstall_asks_first(quest):
+    quest.uninstall()
+    assert os.path.exists(os.path.dirname(quest.save_path))
+
+
+@pytest.mark.parametrize("path", sorted(ROOT.glob("*/*.ipynb")), ids=lambda p: p.stem)
+def test_notebooks(path):
+    cells = json.loads(path.read_text())["cells"]
+    source = ["".join(c["source"]) for c in cells if c["cell_type"] == "code"]
+    for text in source:
+        if not text.startswith("%"):
+            compile(text, path.name, "exec")
+    if path.stem.startswith("phase_"):
+        n = int(path.stem.split("_")[1])
+        assert [f'quest.check("{m}")' for m in engine.PHASES[n]["missions"]] == [t for t in source if t.startswith("quest.check")]
