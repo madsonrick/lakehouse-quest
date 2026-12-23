@@ -177,13 +177,9 @@ class Quest:
         """Open a phase, keeping whatever you already built there."""
         self._known(phase)
         self.phase = phase
-        done = [m for m in PHASES[phase]["missions"] if self.is_done(m)]
         # Phase 1 asks the player to create the schema, so its absence is normal there.
         if not self._schema_exists(phase):
             self._build(phase)
-            if done:
-                print("Rebuilding what you had finished in this phase...")
-                self._replay(phase, done)
         self._use(phase)
         info = PHASES[phase]
         print(f"PHASE {phase}: {info['title']}\n")
@@ -193,17 +189,45 @@ class Quest:
     def restart(self, phase):
         """Delete everything in one phase and play it again."""
         self._known(phase)
-        self.sql(f"DROP SCHEMA IF EXISTS `{self.catalog}`.`{self.schema(phase)}` CASCADE")
+        self._clear(phase)
         for m in PHASES[phase]["missions"]:
             self.state["missions"].pop(m, None)
+        if phase == 0:
+            self.state["events"] = []
         self._write_save()
+        self._build(phase)
         self.start(phase)
 
     def rebuild(self, phase):
         """Reset the tables of a phase but keep your progress."""
         self._known(phase)
-        self.sql(f"DROP SCHEMA IF EXISTS `{self.catalog}`.`{self.schema(phase)}` CASCADE")
+        self._clear(phase)
+        self._build(phase)
         self.start(phase)
+
+    def _clear(self, phase):
+        """Empty a phase.
+
+        A volume dropped and created again under the same name can stay unreadable for Spark
+        until the session ends, so the volume is emptied instead of dropped. Phase 1 is the
+        exception: there, creating the schema and the volume are missions.
+        """
+        if not self._schema_exists(phase):
+            return
+        where = f"`{self.catalog}`.`{self.schema(phase)}`"
+        if phase == 1:
+            self.sql(f"DROP SCHEMA IF EXISTS {where} CASCADE")
+            return
+        views = {r["viewName"] for r in self.sql(f"SHOW VIEWS IN {where}").collect() if not r["isTemporary"]}
+        tables = {r["tableName"] for r in self.sql(f"SHOW TABLES IN {where}").collect() if not r["isTemporary"]}
+        for name in views:
+            self.sql(f"DROP VIEW IF EXISTS {self.full(phase, name)}")
+        for name in tables - views:
+            self.sql(f"DROP TABLE IF EXISTS {self.full(phase, name)}")
+        if os.path.isdir(self.landing(phase)):
+            for item in os.listdir(self.landing(phase)):
+                path = f"{self.landing(phase)}/{item}"
+                shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
 
     def _known(self, phase):
         if phase not in PHASES:
@@ -215,11 +239,13 @@ class Quest:
             self.sql(f"USE SCHEMA `{self.schema(phase)}`")
 
     def _build(self, phase):
+        """Create the files of a phase and replay the missions already solved."""
         PHASES[phase]["setup"](self)
-
-    def _replay(self, phase, missions):
-        self._use(phase)
-        for m in missions:
+        done = [m for m in PHASES[phase]["missions"] if self.is_done(m)]
+        if done:
+            print("Rebuilding what you had finished in this phase...")
+        for m in done:
+            self._use(phase)     # each time: the schema may have been created by the previous mission
             self.play_solution(m)
 
     def _put(self, phase, path, text):
@@ -343,7 +369,7 @@ class Quest:
             return
         for name in names:
             self.sql(f"DROP SCHEMA IF EXISTS `{self.catalog}`.`{name}` CASCADE")
-        print("Game removed.")
+        print("Game removed. To install it again, start a new session first.")
 
 
 # ---------------------------------------------------------------- set-up per phase

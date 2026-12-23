@@ -27,8 +27,12 @@ def spark(tmp_path_factory):
 def quest(spark):
     local = LocalSpark(spark)
     shutil.rmtree("/Volumes/spark_catalog", ignore_errors=True)
+    for name in ("south_stores", "stores"):
+        kind = "VIEW" if name == "south_stores" else "TABLE"
+        spark.sql(f"DROP {kind} IF EXISTS default.{name}")
     for s in ["horizon_quest"] + [f"horizon_quest_p{p}" for p in engine.PHASES]:
         local.sql(f"DROP SCHEMA IF EXISTS `spark_catalog`.`{s}` CASCADE")
+    local.dropped.clear()
     return engine.Quest(local)
 
 
@@ -47,6 +51,20 @@ def test_every_mission_fails_before_and_passes_after(quest):
             assert quest.check(m), m
     assert quest.score() == 3 * len(engine.MISSIONS)
     assert quest.rank() == "Lakehouse Keeper"
+
+
+@pytest.mark.parametrize("phase", list(engine.PHASES))
+def test_rebuild_and_restart_in_the_same_session(quest, phase):
+    missions = engine.PHASES[phase]["missions"]
+    quest.start(phase)
+    solve(quest, *missions)
+    quest.rebuild(phase)
+    assert all(quest.check(m) for m in missions)
+    quest.restart(phase)
+    assert not any(quest.is_done(m) for m in missions)
+    solve(quest, *missions)
+    leaked = [t.name for t in quest.spark.spark.catalog.listTables("default") if not t.isTemporary]
+    assert not leaked   # nothing leaks out of the game
 
 
 def test_new_session_and_new_account(quest, spark, capsys):

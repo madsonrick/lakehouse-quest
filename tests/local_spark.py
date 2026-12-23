@@ -2,6 +2,10 @@
 
 It covers game logic. It does NOT prove that COPY INTO, Auto Loader, read_files or volumes
 behave this way on Databricks: tests/autoplay.ipynb does that on a real workspace.
+
+Two behaviours seen on a real workspace are reproduced on purpose:
+- dropping the current schema sends the session back to `default`
+- a volume dropped and created again under the same name cannot be read by Spark in that session
 """
 import os
 import re
@@ -24,6 +28,7 @@ class Reader:
 
     def load(self, path):
         assert "cloudFiles.schemaLocation" in self.opts
+        self.local.readable(path)
         spark = self.local.spark
         schema = spark.read.json(path).schema
         return Frame(self.local, spark.readStream.schema(schema).json(path))
@@ -51,6 +56,12 @@ class LocalSpark:
     def __init__(self, spark):
         self.spark, self.catalog, self.table = spark, spark.catalog, spark.table
         self.volumes, self.history, self.copied = set(), {}, {}
+        self.dropped = set()
+
+    def readable(self, path):
+        schema, volume = path.split("/")[3:5]
+        if (schema, volume) in self.dropped:
+            raise RuntimeError(f"[PATH_NOT_FOUND] stale volume: {path}")
 
     @property
     def readStream(self):
@@ -82,13 +93,20 @@ class LocalSpark:
         if m := re.match(r"DROP SCHEMA IF EXISTS (\S+) CASCADE", q):
             c, s = m[1].replace("`", "").split(".")
             shutil.rmtree(f"/Volumes/{c}/{s}", ignore_errors=True)
+            self.dropped |= {x for x in self.volumes if x[0] == s}
+            if self.spark.catalog.currentDatabase() == s:
+                self.spark.sql("USE default")
             self.volumes = {x for x in self.volumes if x[0] != s}
             for log in (self.history, self.copied):
                 for k in [k for k in log if k[0] == s]:
                     del log[k]
+        if m := re.match(r"DROP TABLE IF EXISTS (\S+)", q):
+            self.history.pop(self._key(m[1]), None)
+            self.copied.pop(self._key(m[1]), None)
         if q == "CREATE TABLE IF NOT EXISTS sales_copy":
             return
         if m := re.match(r"COPY INTO (\S+) FROM '([^']+)'", q):
+            self.readable(m[2])
             seen = self.copied.setdefault(self._key(m[1]), set())
             new = sorted(set(f"{m[2]}/{f}" for f in os.listdir(m[2])) - seen)
             if new:
@@ -97,6 +115,7 @@ class LocalSpark:
                 self.log(m[1], "COPY INTO")
             return
         if m := re.search(r"read_files\('([^']+)'(.*?)\)\s*$", q, re.S):
+            self.readable(m[1])
             reader = self.spark.read.option("header", True)
             if s := re.search(r"schema => '([^']+)'", m[2]):
                 df = reader.schema(s[1] + ", _bad STRING").option("columnNameOfCorruptRecord", "_bad").csv(m[1])
