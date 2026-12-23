@@ -9,7 +9,7 @@ from textwrap import dedent
 
 SAVE_VERSION = 1
 GAME_SCHEMA = "horizon_quest"
-RANKS = [(0, "Visitor"), (10, "Apprentice"), (25, "Data Engineer"), (42, "Lakehouse Keeper")]
+RANKS = [(0, "Visitor"), (10, "Apprentice"), (30, "Data Engineer"), (60, "Senior Data Engineer"), (90, "Lakehouse Keeper")]
 
 
 class NotYet(Exception):
@@ -84,6 +84,68 @@ BAD_RETURNS = {3: "N/A", 8: "ten reais"}
 RETURN_ROWS = 12
 RETURNS_CSV = "return_id,order_id,amount\n" + "".join(
     f"{i},{1000 + i},{BAD_RETURNS.get(i, i * 2.5)}\n" for i in range(1, RETURN_ROWS + 1))
+
+
+# Phase 3: two date formats, untidy product names, corrected orders, missing prices
+CATALOG_PRICES = {"lamp": 39.9, "chair": 120.0, "desk": 310.5, "mug": 12.0, "rug": 89.9}
+P3_STORES = STORES + [(5, "Vitoria", "southeast")]          # opened yesterday, no sales yet
+PRICE_UPDATES = [("lamp", 44.9, "change"), ("sofa", 899.0, "new"), ("mug", None, "discontinued")]
+
+
+def _raw_orders():
+    raw, final = [], {}
+    names = list(CATALOG_PRICES) + ["gift card"]             # gift cards are not in the price list
+    for i in range(90):
+        order, store, name = 3000 + i, i % 4 + 1, names[(i * 5 + i // 7) % 6]
+        month, day, qty = i % 3 + 1, i % 27 + 1, i % 4 + 1
+        price = 50.0 if name == "gift card" else CATALOG_PRICES[name]
+        shown = "" if i % 11 == 4 and name != "gift card" else str(price)
+        date = f"{day:02d}/{month:02d}/2026" if i % 2 else f"2026-{month:02d}-{day:02d}"
+        label = [name, name.upper(), f" {name} "][i % 3]
+        raw.append((str(order), str(store), label, shown, str(qty), date, f"2026-04-01 08:{i % 60:02d}:00"))
+        if i % 13 == 6:                                       # the shop corrected the quantity later
+            qty += 5
+            raw.insert(len(raw) - 1, (str(order), str(store), label, shown, str(qty), date, "2026-04-02 09:00:00"))
+        final[order] = (order, store, name, price, qty, f"2026-{month:02d}-{day:02d}", bool(shown))
+    return raw, final
+
+
+RAW_ORDERS, FINAL_ORDERS = _raw_orders()
+
+
+def _revenue_by_region():
+    region = {i: r for i, _, r in P3_STORES}
+    out = {r: [0, 0.0] for r in region.values()}
+    for _, store, _, price, qty, _, _ in FINAL_ORDERS.values():
+        out[region[store]][0] += 1
+        out[region[store]][1] += price * qty
+    return {r: (n, round(v, 2)) for r, (n, v) in out.items()}
+
+
+def _top_products():
+    total = {}
+    for _, _, name, price, qty, date, _ in FINAL_ORDERS.values():
+        total[(date[:7], name)] = total.get((date[:7], name), 0) + price * qty
+    out = set()
+    for month in {m for m, _ in total}:
+        best = sorted(((v, n) for (m, n), v in total.items() if m == month), reverse=True)[:2]
+        out |= {(month, n, place) for place, (_, n) in enumerate(best, 1)}
+    return out
+
+
+# Phase 4
+INVENTORY = {"lamp": 40, "chair": 25, "desk": 8, "mug": 200, "rug": 15, "sofa": 3}     # the right numbers
+
+# Phase 7
+CUSTOMERS = [(1, "Ana", "ana@example.com", "south"), (2, "Bruno", "bruno@example.com", "north"),
+             (3, "Carla", "carla@example.com", "south"), (4, "Davi", "davi@example.com", "northeast")]
+
+
+def values(rows):
+    """Rows as a SQL VALUES list."""
+    def one(v):
+        return "NULL" if v is None else f"'{v}'" if isinstance(v, str) else str(v)
+    return ", ".join("(" + ", ".join(one(v) for v in r) + ")" for r in rows)
 
 
 # ---------------------------------------------------------------- the game
@@ -183,7 +245,8 @@ class Quest:
         self._use(phase)
         info = PHASES[phase]
         print(f"PHASE {phase}: {info['title']}\n")
-        print(f"  Catalog: {self.catalog}\n  Schema:  {self.schema(phase)}\n  Files:   {self.landing(phase)}\n")
+        print(f"  Catalog: {self.catalog}\n  Schema:  {self.schema(phase)}"
+              + (f"\n  Files:   {self.landing(phase)}" if phase in (1, 2) else "") + "\n")
         self._missions(phase)
 
     def restart(self, phase):
@@ -391,6 +454,49 @@ def setup_2(q):
     q._put(2, "returns/returns.csv", RETURNS_CSV)
 
 
+def _schema(q, phase):
+    q.sql(f"CREATE SCHEMA IF NOT EXISTS `{q.catalog}`.`{q.schema(phase)}`")
+
+
+def _give(q, phase, name, columns, rows):
+    names = ", ".join(c.split()[0] for c in columns.split(", "))
+    casts = ", ".join(f"CAST({c.split()[0]} AS {c.split()[1]}) AS {c.split()[0]}" for c in columns.split(", "))
+    q.sql(f"CREATE OR REPLACE TABLE {q.full(phase, name)} AS SELECT {casts} FROM VALUES {values(rows)} AS v({names})")
+
+
+def setup_3(q):
+    _schema(q, 3)
+    _give(q, 3, "raw_orders", "order_id STRING, store_id STRING, product STRING, price STRING, quantity STRING, "
+          "sale_date STRING, updated_at STRING", RAW_ORDERS)
+    _give(q, 3, "stores", "store_id INT, city STRING, region STRING", P3_STORES)
+    _give(q, 3, "price_list", "product STRING, list_price DOUBLE", list(CATALOG_PRICES.items()))
+    _give(q, 3, "price_updates", "product STRING, new_price DOUBLE, action STRING", PRICE_UPDATES)
+    _give(q, 3, "live_prices", "product STRING, list_price DOUBLE", list(CATALOG_PRICES.items()))
+
+
+def setup_4(q):
+    _schema(q, 4)
+    inventory = q.full(4, "inventory")
+    start = [(k, v - 10 if k == "mug" else v) for k, v in INVENTORY.items() if k != "sofa"]
+    _give(q, 4, "inventory", "product STRING, stock INT", start)
+    q.sql(f"UPDATE {inventory} SET stock = 200 WHERE product = 'mug'")
+    q.sql(f"INSERT INTO {inventory} VALUES ('sofa', 3)")
+    q.sql(f"UPDATE {inventory} SET stock = 0")                  # Friday, 17:58
+    clicks = q.full(4, "clicks")
+    _give(q, 4, "clicks", "click_id INT, store_id INT", [(i, i % 4 + 1) for i in range(20)])
+    for part in range(1, 5):
+        q.sql(f"INSERT INTO {clicks} VALUES {values([(part * 20 + i, i % 4 + 1) for i in range(20)])}")
+
+
+def setup_7(q):
+    _schema(q, 7)
+    _give(q, 7, "stores", "store_id INT, city STRING, region STRING", STORES)
+    _give(q, 7, "customers", "customer_id INT, name STRING, email STRING, region STRING", CUSTOMERS)
+    _give(q, 7, "orders", "order_id INT, region STRING, amount DOUBLE",
+          [(i, STORES[i % 4][2], 10.0 * i) for i in range(1, 21)])
+    q.sql(f"GRANT MODIFY ON TABLE {q.full(7, 'customers')} TO `account users`")
+
+
 # ---------------------------------------------------------------- checks
 def check_0_1(q):
     df = q._table(0, "crew")
@@ -526,6 +632,192 @@ def check_2_6(q):
     need(n == RETURN_ROWS, f"I expected {RETURN_ROWS} rows and found {n}. Bad rows must be kept, not dropped.")
     got = sorted(int(r[0]) for r in df.where("_rescued_data IS NOT NULL").select("return_id").collect())
     need(got == sorted(BAD_RETURNS), f"Rescued rows should be returns {sorted(BAD_RETURNS)}. I found {got}.")
+
+
+def _whole(df, *names):
+    kinds = dict(df.dtypes)
+    for n in names:
+        need(kinds[n] in ("int", "bigint"), f"`{n}` is {kinds[n]}. It should be a whole number type.")
+
+
+def _is_number(kind):
+    return kind == "double" or kind.startswith("decimal")
+
+
+def check_3_1(q):
+    df = q._table(3, "orders_typed")
+    q._columns(df, "order_id", "store_id", "product", "price", "quantity", "sale_date", "updated_at")
+    kinds = dict(df.dtypes)
+    _whole(df, "order_id", "store_id", "quantity")
+    need(_is_number(kinds["price"]), f"`price` is {kinds['price']}. Use DOUBLE or DECIMAL.")
+    need(kinds["sale_date"] == "date", f"`sale_date` is {kinds['sale_date']}. It should be a DATE.")
+    need(kinds["updated_at"].startswith("timestamp"), f"`updated_at` is {kinds['updated_at']}. It should be a TIMESTAMP.")
+    rows = df.selectExpr("order_id", "product", "CAST(sale_date AS STRING) AS d", "price").collect()
+    need(len(rows) == len(RAW_ORDERS), f"I expected all {len(RAW_ORDERS)} rows and found {len(rows)}. Duplicates are for the next mission.")
+    names = {r["product"] for r in rows}
+    need(names == set(CATALOG_PRICES) | {"gift card"},
+         f"Product names should be lowercase, with no spaces around them. I found: {sorted(map(str, names))}.")
+    wrong = [r["order_id"] for r in rows if r["d"] != FINAL_ORDERS[r["order_id"]][5]]
+    need(not wrong, f"{len(wrong)} dates are wrong or empty, for example in order {wrong[0] if wrong else ''}. There are two date formats.")
+    need(sum(r["price"] is None for r in rows) == sum(r[3] == "" for r in RAW_ORDERS), "A missing price should be NULL for now, not zero.")
+
+
+def check_3_2(q):
+    df = q._table(3, "orders_unique")
+    q._columns(df, "order_id", "quantity")
+    rows = df.select("order_id", "quantity").collect()
+    need(len(rows) == len(FINAL_ORDERS), f"I expected {len(FINAL_ORDERS)} orders, one row each, and found {len(rows)} rows.")
+    wrong = [r[0] for r in rows if r[1] != FINAL_ORDERS[int(r[0])][4]]
+    need(not wrong, f"One row per order, but {len(wrong)} kept the old quantity, for example order {wrong[0] if wrong else ''}. The latest correction wins.")
+
+
+def check_3_3(q):
+    df = q._table(3, "orders_priced")
+    q._columns(df, "order_id", "price", "amount")
+    rows = df.select("order_id", "price", "amount").collect()
+    need(len(rows) == len(FINAL_ORDERS), f"I expected {len(FINAL_ORDERS)} rows and found {len(rows)}. Did the join lose or repeat any orders?")
+    need(all(r[1] is not None for r in rows), "Some prices are still missing.")
+    for r in rows:
+        order = FINAL_ORDERS[int(r[0])]
+        need(abs(float(r[1]) - order[3]) < 0.005, f"Order {r[0]}: price is {r[1]}, I expected {order[3]}.")
+        need(r[2] is not None and abs(float(r[2]) - order[3] * order[4]) < 0.005, f"Order {r[0]}: `amount` should be price times quantity.")
+
+
+def check_3_4(q):
+    df = q._table(3, "revenue_by_region")
+    q._columns(df, "region", "orders", "revenue")
+    got = {r["region"]: (r["orders"], r["revenue"]) for r in df.collect()}
+    expected = _revenue_by_region()
+    need(set(got) == set(expected) and df.count() == len(expected),
+         f"I expected one row for each of these regions: {', '.join(sorted(expected))}. I found: {', '.join(sorted(map(str, got)))}.")
+    for region, (orders, revenue) in expected.items():
+        need(got[region][0] == orders, f"{region}: {got[region][0]} orders, I expected {orders}.")
+        need(got[region][1] is not None, f"{region}: revenue is NULL. No sales means zero.")
+        need(abs(float(got[region][1]) - revenue) < 0.01, f"{region}: revenue is {got[region][1]}, I expected {revenue}.")
+
+
+def check_3_5(q):
+    df = q._table(3, "top_products")
+    q._columns(df, "month", "product", "position")
+    rows = [(str(r[0]), r[1], int(r[2])) for r in df.select("month", "product", "position").collect()]
+    need(len(rows) == 6, f"Three months, two products each: I expected 6 rows and found {len(rows)}.")
+    need(all(len(r[0]) == 7 for r in rows), f"`month` should look like 2026-01. I found {rows[0][0]}.")
+    need(set(rows) == _top_products(), "Six rows, but not the right products. Rank by revenue inside each month.")
+
+
+def check_3_6(q):
+    df = q._table(3, "live_prices")
+    got = {r["product"]: r["list_price"] for r in df.collect()}
+    need("MERGE" in q._operations(3, "live_prices"), "The history of `live_prices` shows no MERGE yet.")
+    need("mug" not in got, "The mug was discontinued, but it is still in `live_prices`.")
+    need("sofa" in got, "The sofa is new, but it is not in `live_prices`.")
+    expected = {**CATALOG_PRICES, "lamp": 44.9, "sofa": 899.0}
+    del expected["mug"]
+    need(got == expected and df.count() == len(expected), f"Not quite. I expected {expected} and found {got}.")
+
+
+def _bad_version(q):
+    updates = sorted(r["version"] for r in q.sql(f"DESCRIBE HISTORY {q.full(4, 'inventory')}").collect() if r["operation"] == "UPDATE")
+    return updates[1]
+
+
+def _stock(df):
+    return {r["product"]: r["stock"] for r in df.collect()}
+
+
+def check_4_1(q):
+    df = q._table(4, "culprit")
+    q._columns(df, "version")
+    rows = [r["version"] for r in df.select("version").collect()]
+    need(len(rows) == 1, f"I expected one row and found {len(rows)}.")
+    need(int(rows[0]) == _bad_version(q), f"Version {rows[0]} did not break the table. Compare what each version did.")
+
+
+def check_4_2(q):
+    df = q._table(4, "inventory_before")
+    q._columns(df, "product", "stock")
+    got = _stock(df)
+    need(any(got.values()), "Everything is still zero. Go back one more version.")
+    need(got == INVENTORY, f"That is too far back. Something is missing or different: {got}.")
+
+
+def check_4_3(q):
+    need(_stock(q._table(4, "inventory")) == INVENTORY, "`inventory` does not have the right numbers yet.")
+    need("RESTORE" in q._operations(4, "inventory"), "The numbers are right, but the history shows no RESTORE. Let Delta do it for you.")
+
+
+def check_4_4(q):
+    df = q._table(4, "inventory_test")
+    need("CLONE" in q._operations(4, "inventory_test"), "`inventory_test` exists, but it is not a clone.")
+    need(set(_stock(df).values()) == {0}, "Good clone. Now set every stock to 0 in `inventory_test`, to prove it is safe.")
+    need(_stock(q._table(4, "inventory")) == INVENTORY, "Careful! The real `inventory` changed. Restore it and try again.")
+
+
+def check_4_5(q):
+    q._table(4, "inventory")
+    keys = {r["key"]: r["value"] for r in q.sql(f"SHOW TBLPROPERTIES {q.full(4, 'inventory')}").collect()}
+    rules = [v for k, v in keys.items() if k.startswith("delta.constraints.")]
+    need(rules, "`inventory` has no CHECK constraint yet.")
+    need(any("stock" in v for v in rules), "There is a constraint, but it does not mention `stock`.")
+
+
+def check_4_6(q):
+    df = q._table(4, "clicks")
+    detail = q.sql(f"DESCRIBE DETAIL {q.full(4, 'clicks')}").first()
+    need("store_id" in (detail["clusteringColumns"] or []), "`clicks` is not clustered by `store_id` yet.")
+    need("OPTIMIZE" in q._operations(4, "clicks"), "The clustering is set, but the files were not reorganised yet. Run OPTIMIZE.")
+    need(df.count() == 100, "`clicks` should still have its 100 rows.")
+
+
+def _grants(q, kind, name, level):
+    rows = q.sql(f"SHOW GRANTS ON {kind} {name}").collect()
+    return {r["ActionType"].replace("_", " ") for r in rows
+            if r["Principal"] == "account users" and r["ObjectType"].upper() == level}
+
+
+def check_7_1(q):
+    need("SELECT" in _grants(q, "TABLE", q.full(7, "stores"), "TABLE"), "`account users` cannot read `stores` yet.")
+    schema = f"`{q.catalog}`.`{q.schema(7)}`"
+    need("USE SCHEMA" in _grants(q, "SCHEMA", schema, "SCHEMA"),
+         "They may read the table, but they cannot enter the schema. They also need USE SCHEMA.")
+
+
+def check_7_2(q):
+    left = _grants(q, "TABLE", q.full(7, "customers"), "TABLE")
+    need(not left & {"MODIFY", "ALL PRIVILEGES"}, "`account users` can still change `customers`.")
+
+
+def check_7_3(q):
+    df = q._table(7, "customers")
+    q._columns(df, "email")
+    got = [r["email"] for r in df.select("email").collect()]
+    need(len(got) == len(CUSTOMERS), f"`customers` should still have {len(CUSTOMERS)} rows.")
+    need(set(got) == {"***@example.com"}, f"People outside hr_team should see ***@example.com. I see {got[0]}.")
+    need(df.where("name = 'Ana'").count() == 1, "The other columns should not change.")
+
+
+def check_7_4(q):
+    got = {r["region"] for r in q._table(7, "orders").select("region").distinct().collect()}
+    need(got, "Now nobody sees anything. The south should still be visible.")
+    need(got == {"south"}, f"I can still see these regions: {', '.join(sorted(got))}.")
+
+
+def check_7_5(q):
+    q._table(7, "customers")
+    rows = q.sql(f"SELECT column_name, tag_name FROM `{q.catalog}`.information_schema.column_tags "
+                 f"WHERE schema_name = '{q.schema(7)}' AND table_name = 'customers'").collect()
+    need(any(r["column_name"] == "email" and r["tag_name"] == "pii" for r in rows), "The `email` column has no tag called `pii` yet.")
+
+
+def check_7_6(q):
+    df = q._table(7, "customers_by_region")
+    views = {r["viewName"] for r in q.sql(f"SHOW VIEWS IN `{q.catalog}`.`{q.schema(7)}`").collect() if not r["isTemporary"]}
+    need("customers_by_region" in views, "`customers_by_region` is a table. It should be a view, so it never goes stale.")
+    need(set(df.columns) == {"region", "customers"}, f"The view should only show `region` and `customers`. It shows: {', '.join(df.columns)}.")
+    need({r["region"]: r["customers"] for r in df.collect()} == {"south": 2, "north": 1, "northeast": 1}, "The counts are not right.")
+    need("SELECT" in _grants(q, "TABLE", q.full(7, "customers_by_region"), "TABLE")
+         | _grants(q, "TABLE", q.full(7, "customers_by_region"), "VIEW"), "The view is right. Now let `account users` read it.")
+    need("SELECT" not in _grants(q, "TABLE", q.full(7, "customers"), "TABLE"), "They should read the view, not the `customers` table.")
 
 
 # ---------------------------------------------------------------- missions
@@ -705,12 +997,201 @@ MISSIONS = {
           rescuedDataColumn => '_rescued_data')
         """,
         "Values that do not fit the schema are kept in _rescued_data instead of vanishing silently."),
+
+    "3.1": M("One language, please", check_3_1,
+        ["lower(trim(product)) tidies the names. try_cast(price AS DOUBLE) turns empty text into NULL.",
+         "Dates with a slash are day first: CASE WHEN sale_date LIKE '%/%' THEN to_date(sale_date, 'dd/MM/yyyy') ELSE to_date(sale_date) END"],
+        """
+        %sql
+        CREATE OR REPLACE TABLE orders_typed AS
+        SELECT CAST(order_id AS INT) AS order_id,
+               CAST(store_id AS INT) AS store_id,
+               lower(trim(product)) AS product,
+               try_cast(price AS DOUBLE) AS price,
+               CAST(quantity AS INT) AS quantity,
+               CASE WHEN sale_date LIKE '%/%' THEN to_date(sale_date, 'dd/MM/yyyy') ELSE to_date(sale_date) END AS sale_date,
+               CAST(updated_at AS TIMESTAMP) AS updated_at
+        FROM raw_orders
+        """,
+        "This layer is called silver: same facts as bronze, but typed and tidy."),
+    "3.2": M("Seeing double", check_3_2,
+        ["DISTINCT will not help: the repeated rows are not identical. Which one is newer?",
+         "Number the rows of each order with row_number() OVER (PARTITION BY order_id ORDER BY updated_at DESC) and keep number 1."],
+        """
+        %sql
+        CREATE OR REPLACE TABLE orders_unique AS
+        SELECT * FROM orders_typed
+        QUALIFY row_number() OVER (PARTITION BY order_id ORDER BY updated_at DESC) = 1
+        """,
+        "QUALIFY filters on a window function, so you do not need a subquery."),
+    "3.3": M("Missing price tags", check_3_3,
+        ["Join with `price_list`, but check what happens to products that are not in it.",
+         "LEFT JOIN keeps every order. coalesce(o.price, p.list_price) uses the list price only when the order has none."],
+        """
+        %sql
+        CREATE OR REPLACE TABLE orders_priced AS
+        SELECT o.order_id, o.store_id, o.product, o.quantity, o.sale_date,
+               coalesce(o.price, p.list_price) AS price,
+               coalesce(o.price, p.list_price) * o.quantity AS amount
+        FROM orders_unique o LEFT JOIN price_list p ON o.product = p.product
+        """,
+        "Gift cards are not in the price list. An inner join would have dropped them without a word."),
+    "3.4": M("The Monday report", check_3_4,
+        ["Which table has every region, even the ones without sales? Start from that one.",
+         "FROM stores s LEFT JOIN orders_priced o. Count o.order_id, not *, and wrap the sum in coalesce(..., 0)."],
+        """
+        %sql
+        CREATE OR REPLACE TABLE revenue_by_region AS
+        SELECT s.region, count(o.order_id) AS orders, coalesce(sum(o.amount), 0) AS revenue
+        FROM stores s LEFT JOIN orders_priced o ON s.store_id = o.store_id
+        GROUP BY s.region
+        """,
+        "This is gold: a small table that answers one business question. A region that sold nothing is also an answer."),
+    "3.5": M("Best of the month", check_3_5,
+        ["First get the revenue per month and product. date_format(sale_date, 'yyyy-MM') gives the month.",
+         "Then rank inside each month: row_number() OVER (PARTITION BY month ORDER BY revenue DESC), and keep 1 and 2."],
+        """
+        %sql
+        CREATE OR REPLACE TABLE top_products AS
+        WITH monthly AS (
+          SELECT date_format(sale_date, 'yyyy-MM') AS month, product, sum(amount) AS revenue
+          FROM orders_priced GROUP BY 1, 2
+        )
+        SELECT month, product, row_number() OVER (PARTITION BY month ORDER BY revenue DESC) AS position
+        FROM monthly
+        QUALIFY position <= 2
+        """,
+        "GROUP BY collapses rows. A window function compares them without collapsing."),
+    "3.6": M("New prices, all at once", check_3_6,
+        ["MERGE INTO live_prices t USING price_updates u ON t.product = u.product, followed by WHEN clauses.",
+         "You need three: WHEN MATCHED AND u.action = 'discontinued' THEN DELETE, WHEN MATCHED THEN UPDATE ..., WHEN NOT MATCHED THEN INSERT ..."],
+        """
+        %sql
+        MERGE INTO live_prices t
+        USING price_updates u ON t.product = u.product
+        WHEN MATCHED AND u.action = 'discontinued' THEN DELETE
+        WHEN MATCHED THEN UPDATE SET t.list_price = u.new_price
+        WHEN NOT MATCHED THEN INSERT (product, list_price) VALUES (u.product, u.new_price)
+        """,
+        "One statement, one transaction: nobody ever sees the table half updated."),
+
+    "4.1": M("Read the logbook", check_4_1,
+        ["Every Delta table keeps a diary: DESCRIBE HISTORY inventory",
+         "Look at operationParameters. One UPDATE has a condition. The other has none, so it hit every row."],
+        """
+        updates = [r["version"] for r in spark.sql("DESCRIBE HISTORY inventory").collect()
+                   if r["operation"] == "UPDATE"]
+        spark.sql(f"CREATE OR REPLACE TABLE culprit AS SELECT {max(updates)} AS version")
+        """,
+        "Every write creates a new version. The history says what happened, when, and who did it."),
+    "4.2": M("One minute earlier", check_4_2,
+        ["You can query an old version of a table: SELECT * FROM inventory VERSION AS OF n",
+         "You want the version right before the culprit."],
+        """
+        bad = spark.table("culprit").first()["version"]
+        spark.sql(f"CREATE OR REPLACE TABLE inventory_before AS SELECT * FROM inventory VERSION AS OF {bad - 1}")
+        """,
+        "This is time travel. It works until old files are removed by VACUUM."),
+    "4.3": M("Undo", check_4_3,
+        ["Do not copy the rows back by hand. There is a command that brings a whole version back.",
+         "RESTORE TABLE inventory TO VERSION AS OF n"],
+        """
+        bad = spark.table("culprit").first()["version"]
+        spark.sql(f"RESTORE TABLE inventory TO VERSION AS OF {bad - 1}")
+        """,
+        "RESTORE does not erase the mistake. It adds a new version on top, so the diary stays complete."),
+    "4.4": M("Practise on a copy", check_4_4,
+        ["CREATE TABLE ... DEEP CLONE ... makes an independent copy.",
+         "Create inventory_test that way, then UPDATE inventory_test SET stock = 0."],
+        """
+        %sql
+        CREATE OR REPLACE TABLE inventory_test DEEP CLONE inventory;
+        UPDATE inventory_test SET stock = 0
+        """,
+        "Changes to a clone never reach the original. Test risky things there first."),
+    "4.5": M("Never again", check_4_5,
+        ["A table can refuse bad data. Look for CHECK constraints.",
+         "ALTER TABLE inventory ADD CONSTRAINT some_name CHECK (condition)"],
+        """
+        %sql
+        ALTER TABLE inventory ADD CONSTRAINT stock_not_negative CHECK (stock >= 0)
+        """,
+        "From now on, a write with a negative stock fails as a whole. It would not have stopped the zeros, though: rules only catch what you thought of."),
+    "4.6": M("Tidy shelves", check_4_6,
+        ["ALTER TABLE clicks CLUSTER BY (...) says how rows should be grouped inside the files.",
+         "That only sets the rule. OPTIMIZE clicks does the work."],
+        """
+        %sql
+        ALTER TABLE clicks CLUSTER BY (store_id);
+        OPTIMIZE clicks
+        """,
+        "Queries that filter by store_id can now skip files. On 100 rows you will not feel it; on a billion you will."),
+
+    "7.1": M("Two locks, one door", check_7_1,
+        ["GRANT SELECT ON TABLE ... TO `account users`. Mind the backticks around the group name.",
+         "They also need to enter the schema: GRANT USE SCHEMA ON SCHEMA ... TO `account users`"],
+        """
+        %sql
+        GRANT SELECT ON TABLE stores TO `account users`;
+        GRANT USE SCHEMA ON SCHEMA <CATALOG>.<SCHEMA> TO `account users`
+        """,
+        "To read a table, people need permission on the table and on the path to it: catalog and schema."),
+    "7.2": M("Too generous", check_7_2,
+        ["Look first: SHOW GRANTS ON TABLE customers",
+         "The opposite of GRANT ... TO is REVOKE ... FROM."],
+        """
+        %sql
+        REVOKE MODIFY ON TABLE customers FROM `account users`
+        """,
+        "Least privilege: give people what they need today, not what they might need one day."),
+    "7.3": M("Behind the mask", check_7_3,
+        ["Write a function that receives the email and returns what the reader may see. is_account_group_member('hr_team') tells you who is asking.",
+         "CASE WHEN is_account_group_member('hr_team') THEN email ELSE concat('***@', split_part(email, '@', 2)) END. "
+         "Then ALTER TABLE customers ALTER COLUMN email SET MASK your_function"],
+        """
+        %sql
+        CREATE OR REPLACE FUNCTION mask_email(email STRING) RETURNS STRING
+        RETURN CASE WHEN is_account_group_member('hr_team') THEN email ELSE concat('***@', split_part(email, '@', 2)) END;
+        ALTER TABLE customers ALTER COLUMN email SET MASK mask_email
+        """,
+        "The data did not change. The mask is applied when somebody reads it, in every tool."),
+    "7.4": M("Mind your own region", check_7_4,
+        ["A row filter is a function that returns true for the rows a person may see.",
+         "ALTER TABLE orders SET ROW FILTER your_function ON (region)"],
+        """
+        %sql
+        CREATE OR REPLACE FUNCTION only_south(region STRING) RETURNS BOOLEAN
+        RETURN is_account_group_member('head_office') OR region = 'south';
+        ALTER TABLE orders SET ROW FILTER only_south ON (region)
+        """,
+        "One table, many audiences. Without this you would keep one copy per region, and they would drift apart."),
+    "7.5": M("Label it", check_7_5,
+        ["Tags are set on a column much like comments are.",
+         "ALTER TABLE customers ALTER COLUMN email SET TAGS ('pii' = 'true')"],
+        """
+        %sql
+        ALTER TABLE customers ALTER COLUMN email SET TAGS ('pii' = 'true')
+        """,
+        "PII means personally identifiable information. With tags, an auditor can find all of it with one query."),
+    "7.6": M("Share the answer, not the data", check_7_6,
+        ["Marketing needs numbers, not people. A view can hold only the numbers.",
+         "Create the view with region and count(*) AS customers, then GRANT SELECT ON VIEW customers_by_region."],
+        """
+        %sql
+        CREATE OR REPLACE VIEW customers_by_region AS
+        SELECT region, count(*) AS customers FROM customers GROUP BY region;
+        GRANT SELECT ON VIEW customers_by_region TO `account users`
+        """,
+        "People can read a view without having access to the tables behind it."),
 }
 
 PHASES = {
     0: {"title": "Boarding", "setup": setup_0},
     1: {"title": "Territory", "setup": setup_1},
     2: {"title": "Ingestion", "setup": setup_2},
+    3: {"title": "Transformation", "setup": setup_3},
+    4: {"title": "Time machine", "setup": setup_4},
+    7: {"title": "The vault", "setup": setup_7},
 }
 for _n, _info in PHASES.items():
     _info["missions"] = [m for m in MISSIONS if m.startswith(f"{_n}.")]

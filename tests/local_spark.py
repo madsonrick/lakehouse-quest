@@ -13,6 +13,8 @@ import shutil
 
 from pyspark.sql import functions as F
 
+NAME = r"([\w`.]+)"
+
 
 class Reader:
     def __init__(self, local):
@@ -54,9 +56,95 @@ class Frame:
 
 class LocalSpark:
     def __init__(self, spark):
-        self.spark, self.catalog, self.table = spark, spark.catalog, spark.table
+        self.spark, self.catalog = spark, spark.catalog
         self.volumes, self.history, self.copied = set(), {}, {}
         self.dropped = set()
+        self.versions = {}      # table -> [(schema, rows)], one per write
+        self.grants, self.tags = set(), set()
+        self.masks, self.filters, self.functions, self.props, self.clustered = {}, {}, {}, {}, {}
+
+    def _forget(self, key):
+        """A table was dropped or replaced."""
+        for state in (self.history, self.copied, self.versions, self.masks, self.filters, self.props, self.clustered):
+            state.pop(key, None)
+        self.grants = {g for g in self.grants if g[0] != key}
+        self.tags = {t for t in self.tags if t[0] != key[1]}
+
+    # ---- Delta stand-in: every write keeps a snapshot
+    def _snapshot(self, name, operation):
+        df = self.spark.table(name)
+        self.versions.setdefault(self._key(name), []).append((df.schema, df.collect()))
+        self.log(name, operation)
+
+    def _rewrite(self, name, schema, rows, operation):
+        self.spark.sql(f"DROP TABLE IF EXISTS {name}")
+        self.spark.createDataFrame(rows, schema).write.saveAsTable(name)
+        self._snapshot(name, operation)
+
+    def _call(self, function, column):
+        argument, body = self.functions[self._key(function)]
+        return re.sub(rf"\b{argument}\b", column, body)
+
+    def table(self, name):
+        df, key = self.spark.table(name), self._key(name)
+        if key in self.filters:
+            df = df.where(self._call(*self.filters[key]))
+        if key in self.masks:
+            column, function = self.masks[key]
+            df = df.withColumn(column, F.expr(self._call(function, column)))
+        return df
+
+    def databricks_only(self, q):
+        """Commands plain Spark does not have. Returns NotImplemented when q is not one of them."""
+        make = self.spark.createDataFrame
+        if m := re.match(rf"SHOW GRANTS ON (?:TABLE|SCHEMA) {NAME}", q):
+            rows = [(who, what, kind) for key, what, who, kind in self.grants if key == self._key(m[1])]
+            return make(rows, "Principal string, ActionType string, ObjectType string")
+        if m := re.match(rf"(GRANT|REVOKE) (.+?) ON (TABLE|VIEW|SCHEMA) {NAME} (?:TO|FROM) `(.+?)`", q):
+            item = (self._key(m[4]), m[2], m[5], m[3])
+            return self.grants.add(item) if m[1] == "GRANT" else self.grants.discard(item)
+        if m := re.match(rf"CREATE OR REPLACE FUNCTION {NAME}\((\w+) STRING\) RETURNS \w+\s+RETURN (.*)", q, re.S):
+            self.functions[self._key(m[1])] = (m[2], re.sub(r"is_account_group_member\('\w+'\)", "false", m[3]))
+            return None
+        if m := re.match(rf"ALTER TABLE {NAME} ALTER COLUMN (\w+) SET MASK {NAME}", q):
+            self.masks[self._key(m[1])] = (m[2], m[3])
+            return None
+        if m := re.match(rf"ALTER TABLE {NAME} SET ROW FILTER {NAME} ON \((\w+)\)", q):
+            self.filters[self._key(m[1])] = (m[2], m[3])
+            return None
+        if m := re.match(rf"ALTER TABLE {NAME} ALTER COLUMN (\w+) SET TAGS \('(\w+)'", q):
+            return self.tags.add((self._key(m[1])[1], m[2], m[3]))
+        if "information_schema.column_tags" in q:
+            return make([t[1:] for t in self.tags if t[0] == "customers"], "column_name string, tag_name string")
+        if m := re.match(rf"ALTER TABLE {NAME} ADD CONSTRAINT (\w+) CHECK \((.+)\)", q):
+            self.props[self._key(m[1])] = [(f"delta.constraints.{m[2]}", m[3])]
+            return None
+        if m := re.match(rf"SHOW TBLPROPERTIES {NAME}", q):
+            return make(self.props.get(self._key(m[1]), []), "key string, value string")
+        if m := re.match(rf"ALTER TABLE {NAME} CLUSTER BY \((\w+)\)", q):
+            self.clustered[self._key(m[1])] = [m[2]]
+            return None
+        if m := re.match(rf"DESCRIBE DETAIL {NAME}", q):
+            return make([(self.clustered.get(self._key(m[1]), []),)], "clusteringColumns array<string>")
+        if m := re.match(rf"OPTIMIZE {NAME}", q):
+            return self._snapshot(m[1], "OPTIMIZE")
+        if m := re.match(rf"UPDATE {NAME} SET (\w+) = (\w+)(?: WHERE (.+))?$", q):
+            df = self.spark.table(m[1])
+            kind = dict(df.dtypes)[m[2]]
+            df = df.withColumn(m[2], F.expr(f"CAST(CASE WHEN {m[4] or 'true'} THEN {m[3]} ELSE {m[2]} END AS {kind})"))
+            return self._rewrite(m[1], df.schema, df.collect(), "UPDATE")
+        if m := re.match(rf"RESTORE TABLE {NAME} TO VERSION AS OF (\d+)", q):
+            return self._rewrite(m[1], *self.versions[self._key(m[1])][int(m[2])], "RESTORE")
+        if m := re.match(rf"CREATE OR REPLACE TABLE {NAME} DEEP CLONE {NAME}", q):
+            df = self.spark.table(m[2])
+            return self._rewrite(m[1], df.schema, df.collect(), "CLONE")
+        if m := re.match(rf"MERGE INTO {NAME} t", q):          # only the case of mission 3.6
+            df = self.spark.table(m[1])
+            rows = dict(tuple(r) for r in df.collect())
+            for product, price, action in self.spark.table("price_updates").collect():
+                rows.pop(product, None) if action == "discontinued" else rows.update({product: price})
+            return self._rewrite(m[1], df.schema, list(rows.items()), "MERGE")
+        return NotImplemented
 
     def readable(self, path):
         schema, volume = path.split("/")[3:5]
@@ -89,7 +177,14 @@ class LocalSpark:
         if m := re.match(r"SHOW VOLUMES IN (\S+)", q):
             return self.rows("volume_name", [v for s, v in self.volumes if s == m[1].replace("`", "").split(".")[-1]])
         if m := re.match(r"DESCRIBE HISTORY (\S+)", q):
-            return self.rows("operation", self.history.get(self._key(m[1]), ["WRITE"]))
+            log = self.history.get(self._key(m[1]), ["WRITE"])
+            return self.spark.createDataFrame(list(enumerate(log)), "version int, operation string")
+        if (result := self.databricks_only(q)) is not NotImplemented:
+            return result
+        if m := re.search(rf"{NAME} VERSION AS OF (\d+)", q):
+            schema, rows = self.versions[self._key(m[1])][int(m[2])]
+            self.spark.createDataFrame(rows, schema).createOrReplaceTempView("old_version")
+            q = q.replace(m[0], "old_version")
         if m := re.match(r"DROP SCHEMA IF EXISTS (\S+) CASCADE", q):
             c, s = m[1].replace("`", "").split(".")
             shutil.rmtree(f"/Volumes/{c}/{s}", ignore_errors=True)
@@ -97,12 +192,11 @@ class LocalSpark:
             if self.spark.catalog.currentDatabase() == s:
                 self.spark.sql("USE default")
             self.volumes = {x for x in self.volumes if x[0] != s}
-            for log in (self.history, self.copied):
-                for k in [k for k in log if k[0] == s]:
-                    del log[k]
+            for key in {k for k in [*self.history, *self.versions] if k[0] == s}:
+                self._forget(key)
+            self.grants = {g for g in self.grants if s not in g[0]}
         if m := re.match(r"DROP TABLE IF EXISTS (\S+)", q):
-            self.history.pop(self._key(m[1]), None)
-            self.copied.pop(self._key(m[1]), None)
+            self._forget(self._key(m[1]))
         if q == "CREATE TABLE IF NOT EXISTS sales_copy":
             return
         if m := re.match(r"COPY INTO (\S+) FROM '([^']+)'", q):
@@ -127,5 +221,10 @@ class LocalSpark:
             q = re.sub(r"read_files\(.*\)\s*$", "read_files_result", q, flags=re.S)
         if m := re.match(r"CREATE OR REPLACE TABLE (\S+)", q):
             self.spark.sql(f"DROP TABLE IF EXISTS {m[1]}")
-            q = q.replace("CREATE OR REPLACE TABLE", "CREATE TABLE", 1)
+            self._forget(self._key(m[1]))
+            self.spark.sql(q.replace("CREATE OR REPLACE TABLE", "CREATE TABLE", 1))
+            return self._snapshot(m[1], "CREATE TABLE AS SELECT")
+        if m := re.match(rf"INSERT INTO {NAME}", q):
+            self.spark.sql(q)
+            return self._snapshot(m[1], "WRITE")
         return self.spark.sql(q)

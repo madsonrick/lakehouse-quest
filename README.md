@@ -62,12 +62,14 @@ Phases 1 and 2 also use a little Python.
 | 0. Boarding | You sign in, open a locked door and find out where you are | How the game works, catalogs and schemas, saves | Playable |
 | 1. Territory | You give the store data a proper home | Schemas, volumes, tables, comments, views | Playable |
 | 2. Ingestion | Files pile up, and none of them are clean | `read_files`, `COPY INTO`, Auto Loader, nested JSON, rescued data | Playable |
-| 3. Transformation | The numbers do not add up | Cleaning, joins, window functions, `MERGE` | Planned |
-| 4. Time machine | Somebody broke a table | Delta history, restore, optimization | Planned |
+| 3. Transformation | The numbers do not add up | Cleaning, joins, window functions, `MERGE` | In testing |
+| 4. Time machine | Somebody broke a table | Delta history, restore, optimization | In testing |
 | 5. Assembly line | Doing it by hand no longer scales | Declarative pipelines, data quality rules | Planned |
 | 6. Autopilot | It has to run while you sleep | Jobs, dependencies, repairing failures | Planned |
-| 7. The vault | Not everyone should see everything | Permissions, column masks, row filters | Planned |
+| 7. The vault | Not everyone should see everything | Permissions, column masks, row filters | In testing |
 | 8. Delivery | Your work goes to production | Git, tests, bundles | Planned |
+
+*Playable* phases were tested from start to finish on Free Edition. *In testing* phases are complete, but were not confirmed there yet.
 
 This is an early version. If something breaks or a mission is confusing, please [open an issue](https://github.com/madsonrick/lakehouse-quest/issues).
 
@@ -101,6 +103,7 @@ The game only creates schemas whose names start with `horizon_quest`. All data i
 - `engine/quest.py`: engine, game data, checks, hints and reference solutions
 - `tools/build_notebooks.py`: source of the notebooks. Edit it and run it; do not edit the `.ipynb` files by hand
 - `tests/test_quest.py`: runs on local Spark. Databricks-only commands are simulated
+- `tests/lab_phases_5_6_8.ipynb`: checks which platform features the next phases can use
 - `tests/autoplay.ipynb`: plays the whole game on a real workspace. Run it before a release
 
 ```

@@ -101,6 +101,35 @@ def test_common_mistakes_are_rejected(quest):
     assert not quest.check("2.3")
 
 
+def test_transformation_traps(quest):
+    s = quest.spark
+    quest.start(3)
+    solve(quest, "3.1")
+    s.sql("CREATE OR REPLACE TABLE orders_unique AS SELECT * FROM orders_typed "
+          "QUALIFY row_number() OVER (PARTITION BY order_id ORDER BY updated_at) = 1")
+    assert not quest.check("3.2")                        # kept the old version
+    solve(quest, "3.2")
+    s.sql("CREATE OR REPLACE TABLE orders_priced AS SELECT o.order_id, o.store_id, coalesce(o.price, p.list_price) AS price, "
+          "coalesce(o.price, p.list_price) * quantity AS amount FROM orders_unique o JOIN price_list p ON o.product = p.product")
+    assert not quest.check("3.3")                        # an inner join loses the gift cards
+    solve(quest, "3.3")
+    s.sql("CREATE OR REPLACE TABLE revenue_by_region AS SELECT region, count(*) AS orders, sum(amount) AS revenue "
+          "FROM orders_priced JOIN stores USING (store_id) GROUP BY region")
+    assert not quest.check("3.4")                        # the region without sales is missing
+
+
+def test_time_machine_traps(quest):
+    s = quest.spark
+    quest.start(4)
+    s.sql("CREATE OR REPLACE TABLE culprit AS SELECT 1 AS version")
+    assert not quest.check("4.1")                        # the harmless update
+    solve(quest, "4.1", "4.2")
+    s.sql("CREATE OR REPLACE TABLE inventory AS SELECT * FROM inventory_before")
+    assert not quest.check("4.3")                        # right numbers, but no RESTORE
+    quest.rebuild(4)
+    solve(quest, "4.3")
+
+
 def test_hints_cost_stars_and_do_not_drop_after_solving(quest, capsys):
     quest.start(0)
     quest.hint("0.1"); quest.hint("0.1")

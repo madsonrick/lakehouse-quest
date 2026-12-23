@@ -187,10 +187,310 @@ Somebody typed text into the amount column of `returns/`. A strict load would tu
 and keep the values that do not fit in a column called `_rescued_data`.
 """, SQL),
 ], """
+### Next: `phase_3_transformation`
+
+Run `quest.export_save()` if you want a copy of your progress.
+""")
+
+phase(3, "phases/phase_3_transformation.ipynb", """
+# Phase 3: Transformation
+
+The files are in. Now the numbers do not add up: two people asked for total sales and got two different answers.
+
+The game gives you these tables:
+
+| Table | What is inside |
+|---|---|
+| `raw_orders` | Orders as they arrived. Every column is text |
+| `stores` | All stores, including one that opened yesterday |
+| `price_list` | Official price of each product |
+| `price_updates` | Price changes that start today |
+| `live_prices` | The prices the website is using right now |
+
+Missions 3.1 to 3.5 build on each other.
+""", [
+    ("3.1 One language, please", """
+Take a look at `raw_orders` first. `LAMP`, ` lamp ` and `lamp` are the same product, and one of the shops writes dates the other way round.
+
+**Mission:** create `orders_typed` with the same columns and **all** the rows, but with proper types:
+- `order_id`, `store_id`, `quantity`: whole numbers
+- `price`: a number, NULL when missing
+- `sale_date`: a date
+- `updated_at`: a timestamp
+- `product`: lowercase, no spaces around it
+""", SQL),
+    ("3.2 Seeing double", """
+Some orders appear twice, because the shop corrected them later. Counting both is how the totals went wrong.
+
+**Mission:** create `orders_unique` with one row per `order_id`, keeping the most recent version of each.
+""", SQL),
+    ("3.3 Missing price tags", """
+Some orders came without a price. The official price is in `price_list`.
+
+**Mission:** create `orders_priced` with every order, and these two columns:
+- `price`: the price in the order, or the official one if it is missing
+- `amount`: price times quantity
+
+Do not lose any orders on the way. You will need `store_id`, `product` and `sale_date` later, so keep them too.
+""", SQL),
+    ("3.4 The Monday report", """
+The director wants one table with sales by region. **Every** region, she said.
+
+**Mission:** create `revenue_by_region` with the columns `region`, `orders` (how many) and `revenue`.
+""", SQL),
+    ("3.5 Best of the month", """
+**Mission:** create `top_products` with the two best-selling products of each month, by revenue. Columns:
+`month` (like `2026-01`), `product` and `position` (1 or 2).
+""", SQL),
+    ("3.6 New prices, all at once", """
+`price_updates` has one price change, one new product and one that will no longer be sold. The website reads `live_prices`
+all the time, so it must never see a half-finished update.
+
+**Mission:** apply all three to `live_prices` with a single `MERGE`.
+""", SQL),
+], "### Next: `phase_4_time_machine`")
+
+phase(4, "phases/phase_4_time_machine.ipynb", """
+# Phase 4: Time machine
+
+Monday, 8:02. According to the `inventory` table, Horizon Retail has nothing to sell. Zero lamps. Zero chairs. Zero everything.
+
+Somebody ran something on Friday at 17:58 and went home.
+
+| Table | What is inside |
+|---|---|
+| `inventory` | Stock per product. All zeros |
+| `clicks` | Website clicks, saved in several small files |
+""", [
+    ("4.1 Read the logbook", """
+Delta tables remember everything that was done to them.
+
+**Mission:** find out which version of `inventory` broke it. Create a table called `culprit` with one row and one column,
+`version`, holding that number.
+""", SQL),
+    ("4.2 One minute earlier", """
+**Mission:** create `inventory_before` with the contents `inventory` had right before the accident.
+""", SQL),
+    ("4.3 Undo", """
+**Mission:** bring `inventory` itself back to that version. No copying rows by hand.
+""", SQL),
+    ("4.4 Practise on a copy", """
+Whoever did it was testing on the real table. Show them a better way.
+
+**Mission:** clone `inventory` into `inventory_test`. Then set every stock to 0, only in the clone.
+""", SQL),
+    ("4.5 Never again", """
+While you are here: last month the stock of lamps was -12 for two days.
+
+**Mission:** make `inventory` refuse any negative `stock`.
+""", SQL),
+    ("4.6 Tidy shelves", """
+`clicks` gets a new small file all the time, and everybody filters it by `store_id`. Reading it means opening every file.
+
+**Mission:** cluster `clicks` by `store_id` and reorganise its files.
+""", SQL),
+], "### Next: `phase_7_the_vault`\n\nPhases 5 and 6 are still being built. Phase 7 does not depend on them.")
+
+phase(7, "phases/phase_7_the_vault.ipynb", """
+# Phase 7: The vault
+
+An auditor is coming on Thursday. She has one question: *who can see what, and why?*
+
+Right now the honest answer is "no idea".
+
+| Table | What is inside |
+|---|---|
+| `stores` | The list of stores. Not a secret |
+| `customers` | Names and emails. Very much a secret |
+| `orders` | Sales by region |
+
+`account users` is the group with everybody in your Databricks account. In a free account that is probably just you, and all the data is made up.
+""", [
+    ("7.1 Two locks, one door", """
+Everybody may see the list of stores.
+
+**Mission:** let the group `account users` read the table `stores`. Make sure they can also get into the schema.
+""", SQL),
+    ("7.2 Too generous", """
+Somebody gave `account users` permission to **change** the `customers` table.
+
+**Mission:** take that permission away.
+""", SQL),
+    ("7.3 Behind the mask", """
+Only the group `hr_team` may see full emails. Everybody else, you included, should see `***@example.com`.
+
+**Mission:** put a mask on the `email` column of `customers`. Do not change the data.
+""", SQL),
+    ("7.4 Mind your own region", """
+The team that uses `orders` works for the south, and should only see the south.
+
+**Mission:** put a row filter on `orders`, so that only rows from the region `south` are visible.
+""", SQL),
+    ("7.5 Label it", """
+The auditor will ask where the personal data is. Do not make her search.
+
+**Mission:** add a tag called `pii` to the `email` column of `customers`.
+""", SQL),
+    ("7.6 Share the answer, not the data", """
+Marketing wants to know how many customers there are in each region. They do not need to know who they are.
+
+**Mission:** create a view called `customers_by_region` with the columns `region` and `customers` (how many),
+and let `account users` read it. They must not be able to read `customers` directly.
+""", SQL),
+], """
 ### That is all for now
 
-Phase 3, *Transformation*, is next on the roadmap. Run `quest.export_save()` to keep your progress.
+Phases 5, 6 and 8 are on the way. Run `quest.export_save()` to keep your progress.
 """)
+
+LAB_SETUP = '''import base64, json, time, uuid
+from datetime import timedelta
+from databricks.sdk import WorkspaceClient
+from databricks.sdk.service import jobs, pipelines, workspace
+
+w = WorkspaceClient()
+RUN = uuid.uuid4().hex[:6]
+CATALOG = spark.sql("SELECT current_catalog()").first()[0]
+SCHEMA = f"horizon_quest_lab_{RUN}"
+FOLDER = f"/Workspace/Users/{w.current_user.me().user_name}/horizon_quest_lab_{RUN}"
+RESULTS, CREATED = {}, {"jobs": [], "pipelines": []}
+
+def check(name):
+    def run(fn):
+        start = time.time()
+        try:
+            status, detail = "PASS", fn()
+        except Exception as e:
+            status, detail = "FAIL", f"{type(e).__name__}: {str(e)[:500]}"
+        RESULTS[name] = {"status": status, "seconds": round(time.time() - start), "detail": detail}
+        print(f"[{status}] {name}: {detail}")
+    return run
+
+def upload(name, text):
+    """Create a Python notebook in the lab folder."""
+    w.workspace.import_(path=f"{FOLDER}/{name}", format=workspace.ImportFormat.SOURCE, language=workspace.Language.PYTHON,
+                        content=base64.b64encode(text.encode()).decode(), overwrite=True)
+    return f"{FOLDER}/{name}"
+
+spark.sql(f"CREATE SCHEMA `{CATALOG}`.`{SCHEMA}`")
+w.workspace.mkdirs(FOLDER)
+print(SCHEMA, FOLDER)
+'''
+
+notebook("tests/lab_phases_5_6_8.ipynb", [("markdown", """
+# Lab: what do phases 5, 6 and 8 need?
+
+For maintainers. Finds out which pipeline, job and test features work on this account, before writing the missions.
+**Run all**, wait (it can take 10 minutes or more), then copy the JSON at the end.
+
+It creates its own schema, workspace folder, jobs and one pipeline, none of them scheduled, and deletes them in the last cell.
+It does not touch the game or your save.
+"""), ("code", LAB_SETUP), ("markdown", "## Phase 5: declarative pipeline"), ("code", '''
+@check("pipeline_with_expectations")
+def _():
+    path = upload("pipeline_code", """# Databricks notebook source
+import dlt
+
+@dlt.table
+def bronze():
+    return spark.createDataFrame([(1, 10.0), (2, -5.0), (3, 7.5)], "id INT, amount DOUBLE")
+
+@dlt.table
+@dlt.expect_or_drop("positive_amount", "amount > 0")
+def silver():
+    return dlt.read("bronze")
+""")
+    p = w.pipelines.create(name=f"quest_lab_{RUN}", catalog=CATALOG, schema=SCHEMA, serverless=True, continuous=False,
+                           libraries=[pipelines.PipelineLibrary(notebook=pipelines.NotebookLibrary(path=path))])
+    CREATED["pipelines"].append(p.pipeline_id)
+    update = w.pipelines.start_update(p.pipeline_id).update_id
+    for _i in range(90):
+        state = w.pipelines.get_update(p.pipeline_id, update).update.state.value
+        if state in ("COMPLETED", "FAILED", "CANCELED"):
+            break
+        time.sleep(10)
+    if state != "COMPLETED":
+        errors = [e.message for e in w.pipelines.list_pipeline_events(p.pipeline_id, max_results=25) if e.level and e.level.value == "ERROR"]
+        raise RuntimeError(f"{state}: {errors[:2]}")
+    n = spark.table(f"`{CATALOG}`.`{SCHEMA}`.silver").count()
+    assert n == 2, n
+    return "bad row dropped by the expectation"
+
+@check("pipeline_event_log")
+def _():
+    n = spark.sql(f"SELECT * FROM event_log('{CREATED['pipelines'][0]}') WHERE event_type = 'flow_progress'").count()
+    return f"{n} flow_progress events"
+'''), ("markdown", "## Phase 6: jobs"), ("code", '''
+def describe(run):
+    run = w.jobs.get_run(run.run_id)
+    detail = run.status.termination_details if run.status else None
+    return {"legacy_result": str(run.state.result_state) if run.state else None,
+            "code": str(detail.code) if detail else None, "type": str(detail.type) if detail else None,
+            "tasks": {t.task_key: str(t.state.result_state) if t.state else None for t in run.tasks or []}}
+
+def wait(run_id, minutes=10):
+    for _i in range(minutes * 12):
+        run = w.jobs.get_run(run_id)
+        if run.state and run.state.life_cycle_state.value in ("TERMINATED", "SKIPPED", "INTERNAL_ERROR"):
+            return run
+        time.sleep(5)
+    raise TimeoutError("job still running")
+
+def notebook_task(key, path, after=None):
+    return jobs.Task(task_key=key, notebook_task=jobs.NotebookTask(notebook_path=path),
+                     depends_on=[jobs.TaskDependency(task_key=after)] if after else None)
+
+@check("condition_only_job")
+def _():
+    job = w.jobs.create(name=f"quest_lab_gate_{RUN}", tasks=[jobs.Task(task_key="gate",
+        condition_task=jobs.ConditionTask(op=jobs.ConditionTaskOp.EQUAL_TO, left="1", right="1"))])
+    CREATED["jobs"].append(job.job_id)
+    return describe(wait(w.jobs.run_now(job_id=job.job_id).run_id))
+
+@check("two_notebook_tasks_fail_and_repair")
+def _():
+    table = f"`{CATALOG}`.`{SCHEMA}`.job_input"
+    first = upload("task_1", f"# Databricks notebook source\\nprint(spark.table('{table}').count())")
+    second = upload("task_2", "# Databricks notebook source\\nprint('done')")
+    job = w.jobs.create(name=f"quest_lab_tasks_{RUN}", tasks=[notebook_task("load", first), notebook_task("report", second, "load")])
+    CREATED["jobs"].append(job.job_id)
+    run = wait(w.jobs.run_now(job_id=job.job_id).run_id)          # fails: the table does not exist yet
+    before = describe(run)
+    spark.sql(f"CREATE TABLE {table} AS SELECT 1 AS id")
+    w.jobs.repair_run(run_id=run.run_id, rerun_all_failed_tasks=True)
+    time.sleep(10)
+    return {"before": before, "after_repair": describe(wait(run.run_id))}
+'''), ("markdown", "## Phase 8: tests"), ("code", '''
+@check("pytest_available")
+def _():
+    import pytest
+    return pytest.__version__
+
+@check("run_pytest_from_notebook")
+def _():
+    import os, sys, tempfile, pytest
+    folder = tempfile.mkdtemp()
+    with open(f"{folder}/test_sample.py", "w") as f:
+        f.write("def test_ok():\\n    assert 1 + 1 == 2\\n")
+    sys.dont_write_bytecode = True
+    code = pytest.main([folder, "-q", "-p", "no:cacheprovider"])
+    assert code == 0, code
+    return "OK"
+
+@check("databricks_cli_in_notebook")
+def _():
+    import shutil
+    return shutil.which("databricks") or "not installed"
+'''), ("markdown", "## Report\n\nCopy the JSON below."), ("code", "print(json.dumps(RESULTS, indent=2, default=str))"),
+    ("markdown", "## Clean up\n\nDeletes only what this lab created."), ("code", '''
+for job_id in CREATED["jobs"]:
+    w.jobs.delete(job_id=job_id)
+for pipeline_id in CREATED["pipelines"]:
+    w.pipelines.delete(pipeline_id=pipeline_id)
+spark.sql(f"DROP SCHEMA IF EXISTS `{CATALOG}`.`{SCHEMA}` CASCADE")
+w.workspace.delete(FOLDER, recursive=True)
+print("Clean.")
+''')])
 
 notebook("tests/autoplay.ipynb", [("markdown", """
 # Autoplay: tests the game on a real workspace
@@ -198,7 +498,7 @@ notebook("tests/autoplay.ipynb", [("markdown", """
 For maintainers. Solves every mission with the reference solution, checking that each one **fails before** and **passes after**.
 Then it rebuilds each phase from the save.
 
-**This erases the tables of all game phases in this workspace.** Your save is put back at the end.
+**This erases the tables of every phase it tests in this workspace.** Your save is put back at the end.
 """), ("code", LOADER), ("code", '''
 import contextlib, copy, io, json, time
 
@@ -208,10 +508,13 @@ def silent(fn, *args):
         value = fn(*args)
     return value, out.getvalue().strip()[-300:]
 
+PHASES_TO_TEST = list(_engine.PHASES)      # or, for example, [3, 4, 7]
+
 original, report = copy.deepcopy(quest.state), {}
 try:
     quest.state = _engine.new_save()
-    for phase, info in _engine.PHASES.items():
+    for phase in PHASES_TO_TEST:
+        info = _engine.PHASES[phase]
         silent(quest.restart, phase)
         for m in info["missions"]:
             t = time.time()
