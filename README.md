@@ -1,30 +1,85 @@
 # Lakehouse Quest
 
-Learn Databricks by playing. You are the new data engineer at **Horizon Retail**, a fictional company with messy files and no handover.
+**A game that teaches Databricks by putting you to work.** You get a job, a pile of messy files and a series of missions. You write real SQL and Python, and the game checks what you built.
 
-Real code, automatic checking, short phases, and it is designed for the **free** Databricks Free Edition.
+It is free, open source and made for [Databricks Free Edition](https://www.databricks.com/learn/free-edition), so you need no credit card and no company account.
+
+## The story
+
+It is Monday, your first day as a data engineer at **Horizon Retail**, a chain of stores in Brazil. The last data engineer left on Friday, without a handover.
+
+There is no documentation. Sales arrive as CSV files with missing prices and repeated rows. The website sends nested JSON. Somebody has been typing text into a column that should hold numbers. And the sales manager wants to see her stores tomorrow morning.
+
+You start by finding out where you are. Phase by phase, you turn the mess into a working lakehouse.
+
+## Why a game?
+
+I made this because I find it hard to stay focused on long video courses, and because watching someone else type is not the same as knowing how to do it.
+
+So here:
+
+- **You write the code.** There are no multiple-choice questions and no buttons to click.
+- **You see why it matters.** Each mission starts with a problem, not with a command to memorise.
+- **You can be wrong safely.** The game tells you what is off, and any phase can be reset.
+- **You can stop any time.** Phases are short, and your progress is saved.
+
+## What a mission looks like
+
+In phase 2, the February sales file arrives and you have to load it without loading January again. A common first try is to insert everything once more. The game notices:
+
+```
+NOT YET  2.3 February arrives
+
+332 rows: January was loaded twice.
+
+Stuck? Run quest.hint("2.3")
+```
+
+You fix it and check again:
+
+```
+DONE  2.3 February arrives  ***
+
+Running it twice is safe: that is called idempotent. A plain INSERT would have duplicated January.
+```
+
+The game looks at the **tables you built**, not at your code. If your solution works, it counts, even if it is not the one I had in mind.
+
+Each mission is worth up to three stars. There are three hints: the first is free, the other two cost one star each, and the last one shows a full solution. Stars raise your rank, from *Visitor* to *Lakehouse Keeper*.
+
+## Who it is for
+
+- People starting with Databricks who already know basic SQL (`SELECT`, `WHERE`, `CREATE TABLE`)
+- Analysts and developers moving into data engineering
+- Anyone who wants hands-on practice while studying for the Data Engineer Associate exam. The phases follow its main topics, but this is not an official or complete course
+
+Phases 1 and 2 also use a little Python.
+
+## The phases
+
+| Phase | What happens | What you practise | Status |
+|---|---|---|---|
+| 0. Boarding | You sign in, open a locked door and find out where you are | How the game works, catalogs and schemas, saves | Playable |
+| 1. Territory | You give the store data a proper home | Schemas, volumes, tables, comments, views | Playable |
+| 2. Ingestion | Files pile up, and none of them are clean | `read_files`, `COPY INTO`, Auto Loader, nested JSON, rescued data | Playable |
+| 3. Transformation | The numbers do not add up | Cleaning, joins, window functions, `MERGE` | Planned |
+| 4. Time machine | Somebody broke a table | Delta history, restore, optimization | Planned |
+| 5. Assembly line | Doing it by hand no longer scales | Declarative pipelines, data quality rules | Planned |
+| 6. Autopilot | It has to run while you sleep | Jobs, dependencies, repairing failures | Planned |
+| 7. The vault | Not everyone should see everything | Permissions, column masks, row filters | Planned |
+| 8. Delivery | Your work goes to production | Git, tests, bundles | Planned |
+
+This is an early version. If something breaks or a mission is confusing, please [open an issue](https://github.com/madsonrick/lakehouse-quest/issues).
 
 ## Start playing
 
 1. Create a [Databricks Free Edition](https://www.databricks.com/learn/free-edition) account.
 2. In **Workspace**, choose **Create > Git folder** and paste `https://github.com/madsonrick/lakehouse-quest`.
-3. Open `phases/phase_0_boarding` and run the cells one at a time.
+3. Open `phases/phase_0_boarding` and run the cells one at a time. *Run all* skips the game.
 
-You need basic SQL. Phases 1 and 2 also use a little Python.
+**Session expired?** Run the first code cell again and carry on. Your tables and progress are saved in your workspace.
 
-## Phases
-
-| Phase | You practise | Status |
-|---|---|---|
-| 0. Boarding | How the game works, saves, where you are | Ready |
-| 1. Territory | Schemas, volumes, tables, comments, views | Ready |
-| 2. Ingestion | `read_files`, `COPY INTO`, Auto Loader, nested JSON, rescued data | Ready |
-| 3. Transformation | Cleaning, joins, windows, `MERGE` | Planned |
-| 4. Time machine | Delta history, restore, optimization | Planned |
-| 5. Assembly line | Declarative pipelines and data quality | Planned |
-| 6. Autopilot | Jobs | Planned |
-| 7. The vault | Permissions, masks, row filters | Planned |
-| 8. Delivery | Git, tests, bundles | Planned |
+**Changing accounts?** Export a save code, load it in the new account, and the game rebuilds the missions you had finished.
 
 ## Commands
 
@@ -37,9 +92,9 @@ You need basic SQL. Phases 1 and 2 also use a little Python.
 | `quest.rebuild(2)` / `quest.restart(2)` | Resets a phase, keeping or erasing its progress |
 | `quest.uninstall()` | Removes the game |
 
-Session expired? Run the first code cell again. Your tables and progress are saved in your workspace.
+## What it does in your workspace
 
-The game only creates schemas whose names start with `horizon_quest`. All data is made up. Nothing is sent anywhere.
+The game only creates schemas whose names start with `horizon_quest`. All data is made up and generated by the game itself, and nothing is sent anywhere. To remove everything, run `quest.uninstall()`.
 
 ## Development
 
