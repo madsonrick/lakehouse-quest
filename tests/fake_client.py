@@ -39,12 +39,16 @@ class FakeClient:
     def delete_folder(self, path, recursive):
         if not os.path.isdir(path):
             raise NotFound(path)
+        # Files written with open() reach the workspace a little later, and fail if their folder is gone.
+        if os.listdir(path):
+            raise RuntimeError(f"AsyncFlushFailedException: The parent folder ({path}) does not exist")
         shutil.rmtree(path)
 
     # ---- pipelines
     def create_pipeline(self, name, libraries, **_):
         pipeline = Obj(name=name, pipeline_id=f"p{next(self.ids)}", path=libraries[0].notebook.path, state=None, errors=[])
         self.pipes[pipeline.pipeline_id] = pipeline
+        self.local.log_delay = 3
         return pipeline
 
     def delete_pipeline(self, pipeline_id):

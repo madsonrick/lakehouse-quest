@@ -3,9 +3,10 @@
 It covers game logic. It does NOT prove that COPY INTO, Auto Loader, read_files or volumes
 behave this way on Databricks: tests/autoplay.ipynb does that on a real workspace.
 
-Two behaviours seen on a real workspace are reproduced on purpose:
+Some behaviours seen on a real workspace are reproduced on purpose:
 - dropping the current schema sends the session back to `default`
 - a volume dropped and created again under the same name cannot be read by Spark in that session
+- the event log of a new pipeline is incomplete at first
 """
 import os
 import re
@@ -61,6 +62,7 @@ class LocalSpark:
         self.dropped = set()
         self.versions = {}      # table -> [(schema, rows)], one per write
         self.grants, self.tags = set(), set()
+        self.log_delay = 0
         self.kinds, self.events = {}, []     # tables made by a pipeline, and its event log
         self.masks, self.filters, self.functions, self.props, self.clustered = {}, {}, {}, {}, {}
 
@@ -99,6 +101,9 @@ class LocalSpark:
         """Commands plain Spark does not have. Returns NotImplemented when q is not one of them."""
         make = self.spark.createDataFrame
         if "event_log(" in q:
+            if self.log_delay > 0:              # the log of a new pipeline takes a moment to show everything
+                self.log_delay -= 1
+                return make([], "details string")
             return make([(e,) for e in self.events], "details string")
         if (m := re.match(rf"DESCRIBE TABLE EXTENDED {NAME}", q)) and self._key(m[1])[1] in self.kinds:
             return make([("Type", self.kinds[self._key(m[1])[1]])], "col_name string, data_type string")

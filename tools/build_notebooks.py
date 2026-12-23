@@ -508,7 +508,11 @@ try:
             print(m, report[m], f"({time.time() - t:.0f}s)")
         try:
             silent(quest.rebuild, phase)
-            lost = [m for m in info["missions"] if not silent(quest.check, m)[0]]
+            lost = {}
+            for m in info["missions"]:
+                ok, message = silent(quest.check, m)
+                if not ok:
+                    lost[m] = message
             report[f"rebuild_{phase}"] = f"FAIL {lost}" if lost else "PASS"
         except Exception as e:
             report[f"rebuild_{phase}"] = f"ERROR {type(e).__name__}: {str(e)[:300]}"

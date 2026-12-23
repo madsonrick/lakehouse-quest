@@ -151,6 +151,17 @@ def test_pipeline_traps(quest, capsys):
     assert quest.run_pipeline() and quest.check("5.5")
 
 
+def test_uninstall_removes_everything(quest):
+    for phase in (5, 6, 8):
+        quest.start(phase)
+    solve(quest, "5.1", "6.1", "8.1")
+    client = quest.client
+    quest.uninstall(confirm=True)
+    assert not client.pipes and not client.job_list
+    assert not any(os.path.exists(quest.folder(p)) for p in (5, 6, 8))
+    assert not any(quest._schema_exists(p) for p in engine.PHASES)
+
+
 def test_job_traps(quest):
     quest.start(6)
     solve(quest, "6.1", "6.2", "6.3")

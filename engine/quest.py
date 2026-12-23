@@ -599,6 +599,9 @@ class Quest:
         for phase, info in PHASES.items():
             if "clear" in info and self._schema_exists(phase):
                 info["clear"](self)
+        if self._schema_exists(8):
+            time.sleep(10)          # let the last file changes reach the workspace first
+            _delete_folder(self, 8)
         for name in names:
             self.sql(f"DROP SCHEMA IF EXISTS `{self.catalog}`.`{name}` CASCADE")
         print("Game removed. To install it again, start a new session first.")
@@ -703,7 +706,15 @@ def setup_8(q):
 
 
 def clear_8(q):
-    _delete_folder(q, 8)
+    """Empty the folder, but keep it.
+
+    Files written with open() reach the workspace a little later. If the folder is deleted
+    in the meantime, that late write fails and stops the notebook.
+    """
+    folder = q.folder(8)
+    for name in os.listdir(folder) if os.path.isdir(folder) else []:
+        path = f"{folder}/{name}"
+        shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
 
 
 def _delete_folder(q, phase):
@@ -1063,6 +1074,16 @@ def check_5_1(q):
     need(n == len(_arrived(q)), f"I expected {len(_arrived(q))} rows and found {n}.")
 
 
+def _expectations(q, table):
+    """Quality rules that the pipeline log reports for a table."""
+    events = q.sql(f"SELECT details FROM event_log('{q._pipeline_id()}') WHERE event_type = 'flow_progress'").collect()
+    rules = []
+    for e in events:
+        quality = (json.loads(e["details"]).get("flow_progress") or {}).get("data_quality") or {}
+        rules += [r for r in quality.get("expectations") or [] if table in r.get("dataset", "")]
+    return rules
+
+
 def check_5_2(q):
     df = _made_by_pipeline(q, "silver_orders", "MATERIALIZED_VIEW")
     q._columns(df, "order_id", "store_id", "price", "quantity")
@@ -1070,11 +1091,13 @@ def check_5_2(q):
     n = df.count()
     _day_2_pending(q, n, _good)
     need(n == len(_good(_arrived(q))), f"I expected {len(_good(_arrived(q)))} rows and found {n}.")
-    events = q.sql(f"SELECT details FROM event_log('{q._pipeline_id()}') WHERE event_type = 'flow_progress'").collect()
-    rules = []
-    for e in events:
-        quality = (json.loads(e["details"]).get("flow_progress") or {}).get("data_quality") or {}
-        rules += [r for r in quality.get("expectations") or [] if "silver_orders" in r.get("dataset", "")]
+    for attempt in range(12):       # the event log of a new pipeline can take a moment to fill in
+        rules = _expectations(q, "silver_orders")
+        if rules:
+            break
+        if attempt == 0:
+            print("Looking for the rule in the pipeline log. This can take up to a minute...")
+        time.sleep(5)
     need(rules, "The rows are right, but the pipeline has no quality rule. Use CONSTRAINT ... EXPECT instead of WHERE, so the dropped rows are counted.")
 
 
