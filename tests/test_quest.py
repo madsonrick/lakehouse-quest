@@ -9,8 +9,9 @@ import pytest
 from pyspark.sql import SparkSession
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(ROOT / "engine"), str(ROOT / "tests")]
+sys.path[:0] = [str(ROOT / "engine"), str(ROOT / "tests"), str(ROOT / "tools")]
 import databricks.sdk
+import lessons
 import quest as engine
 from fake_client import FakeClient
 from local_spark import LocalSpark
@@ -297,6 +298,41 @@ def test_nothing_extra_on_the_screen(quest):
     quest.start(0)
     result = quest.check("0.1")
     assert not result and repr(result) == ""
+
+
+def blocks(text, language):
+    return re.findall(rf"```{language}\n(.*?)```", text, re.S)
+
+
+@pytest.mark.parametrize("mission", list(engine.MISSIONS))
+def test_every_mission_has_a_short_lesson(mission):
+    text = lessons.LESSONS[mission]
+    prose = re.sub(r"```.*?```", "", text, flags=re.S)
+    assert 20 <= len(re.findall(r"[A-Za-z']+", prose)) <= 130, "too short or too long"
+    for code in blocks(text, "python"):
+        compile(code, mission, "exec")
+    built = set(re.findall(r"(?:TABLE|VIEW|INTO|toTable\(\")\s*(?:IF NOT EXISTS )?(\w+)", engine.MISSIONS[mission]["solution"])) - {"IF"}
+    for name in {n for n in built if "_" in n and n not in ("price_updates",)}:
+        assert name not in text, f"the example uses {name}, which is the answer"
+
+
+def test_notes_and_study_map():
+    assert set(lessons.EXAM_NOTES) == {q[1] for q in engine.bank().QUIZ}
+    for phase, notes in lessons.EXAM_NOTES.items():
+        for note in notes:
+            assert note.strip().startswith("### ") and len(re.findall(r"[A-Za-z']+", note)) < 260, (phase, note[:40])
+            for code in blocks(note, "python"):
+                compile(code, "note", "exec")
+    where = " ".join(w for _, topics in lessons.STUDY_MAP for _, w in topics)
+    assert {m for m in re.findall(r"\d\.\d", where)} <= set(engine.MISSIONS)
+    assert len(lessons.STUDY_MAP) == len(engine.bank().SECTIONS)
+
+
+def test_yaml_examples():
+    import yaml
+    for text in [*lessons.LESSONS.values(), *(n for notes in lessons.EXAM_NOTES.values() for n in notes)]:
+        for code in blocks(text, "yaml"):
+            assert isinstance(yaml.safe_load(code), dict)
 
 
 def test_hints_cost_stars_and_do_not_drop_after_solving(quest, capsys):

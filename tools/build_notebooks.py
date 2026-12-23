@@ -1,6 +1,8 @@
-"""Builds the .ipynb files. Edit the text here, then run: python tools/build_notebooks.py"""
+"""Builds the .ipynb files from the texts here and in lessons.py. Run: python tools/build_notebooks.py"""
 import json
 from pathlib import Path
+
+from lessons import DRAWINGS, EXAM_NOTES, LESSONS, STUDY_MAP
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -36,23 +38,36 @@ def notebook(path, cells):
     (ROOT / path).write_text(json.dumps(nb, indent=1, ensure_ascii=False) + "\n")
 
 
+NOTES_TEXT = """
+## For the exam: what the missions did not show
+
+The certification exam is multiple choice. It does not ask you to type a command. It describes a situation, and asks **what to use, and why**.
+So this part is about choosing. If you are not studying for the exam, you can skip it.
+"""
+
 QUIZ_TEXT = """
 ## What do you remember?
 
-Five questions about this phase, if you like. They are in the style of the certification exam, and do not change your stars.
+Five questions about the missions of this phase, if you like. They are in the style of the certification exam, and do not change your stars.
 Run the first cell, and write your answers in the second one, like `quest.answer("1b 2c 3a 4d 5b")`.
 """
 
 
 def phase(n, path, intro, missions, outro):
+    if n in DRAWINGS:
+        intro = intro.rstrip() + "\n\n```\n" + DRAWINGS[n].strip("\n") + "\n```\n"
     cells = [("markdown", intro), ("code", LOADER + f"quest.start({n})")]
-    for number, text, starter in missions:
+    for title, text, starter in missions:
+        number = title.split()[0]
+        story, _, task = text.strip().partition("**Mission:**")
         starters = starter if isinstance(starter, list) else [starter]
-        cells += [("markdown", f"## {number}\n{text.strip()}"), *[("code", s) for s in starters],
-                  ("code", f'quest.check("{number.split()[0]}")')]
+        cells += [("markdown", f"## {title}\n{story.strip()}\n\n### Learn\n{LESSONS[number].strip()}"),
+                  ("markdown", f"### Your turn\n**Mission {number}:** {task.strip()}"),
+                  *[("code", s) for s in starters], ("code", f'quest.check("{number}")')]
     cells.append(("code", "quest.progress()"))
     if n:
-        cells += [("markdown", QUIZ_TEXT), ("code", f"quest.quiz({n})"), ("code", 'quest.answer("")')]
+        cells += [("markdown", NOTES_TEXT), *[("markdown", note) for note in EXAM_NOTES[n]],
+                  ("markdown", QUIZ_TEXT), ("code", f"quest.quiz({n})"), ("code", 'quest.answer("")')]
     notebook(path, cells + [("markdown", outro)])
 
 
@@ -62,9 +77,12 @@ phase(0, "phases/phase_0_boarding.ipynb", """
 Welcome to **Horizon Retail**. The last data engineer left on Friday, without a handover. You start today.
 
 **How to play**
-1. Read the brief.
-2. Write your code in the empty cell and run it.
+1. Read the story, and then **Learn**: one idea, explained in about a minute, with an example.
+2. In **Your turn**, write your code in the empty cell and run it.
 3. Run the `quest.check(...)` cell. It looks at what you built, not at how you wrote it.
+
+The examples come from a coffee shop next door. They are there to be read: their tables do not exist, so running them gives an error.
+Already know the subject? Go straight to **Your turn**.
 
 Stuck? Run `quest.hint("0.1")`. There are three hints per mission. The first is free, the other two cost one star each.
 
@@ -97,16 +115,13 @@ The office door needs a code, and nobody wrote it down. Well, almost nobody.
 Ask for a hint in the first cell below. Then write your SQL in the second one.
 """, ['quest.hint("0.2")\n', SQL]),
     ("0.3 Where am I?", """
-A **catalog** is a filing cabinet. A **schema** is a drawer inside it. A **table** is a folder in the drawer.
-You always have one drawer open, and short names point there.
+The office is large, and all the doors look the same.
 
 **Mission:** create a table called `coordinates` with one row and two columns, `catalog_name` and `schema_name`,
-showing where you are now. Let SQL find out for you.
+showing where you are now. Do not type the names: let SQL find out for you.
 """, SQL),
     ("0.4 Save and load", """
-Your session ends after a while without activity. Variables disappear. Tables, files and your save stay.
-
-You can also carry your progress to another account with a save code.
+It is almost lunch time. What will still be here when you come back?
 
 **Mission:** run `quest.export_save()`, copy the code, and load it back with `quest.load_save("...")`.
 """, "quest.export_save()\n"),
@@ -129,7 +144,7 @@ Loose tables in a shared drawer are how data gets lost. Every project gets its o
 **Mission:** create a schema called `horizon_quest_p1` in your catalog. The catalog name is printed above.
 """, SQL),
     ("1.2 A place for files", """
-Not everything is a table. CSV, JSON and images need a place too. In Unity Catalog, that place is a **volume**.
+The shops send files, and so far they arrive by e-mail. Three people have the list of stores, in three versions.
 
 **Mission:** create a volume called `landing` in your new schema.
 """, SQL),
@@ -178,24 +193,23 @@ Files from the shops have been piling up in the `landing` volume, and they are n
 You will load them in four different ways and see what each one is good at. The folder path is printed below, next to *Files*.
 """, [
     ("2.1 Load it all, even the mess", """
-The first layer of a lakehouse is called **bronze**: data exactly as it arrived. No fixing, no removing duplicates.
-What you do add is where each row came from.
+The sales files are a mess. The first idea is to clean them right away. Resist it.
 
 **Mission:** load the CSV files in `sales/` into a table called `bronze_sales`. Keep every row and every column,
 and add a column called `source_file` with the path of the original file.
 """, SQL),
     ("2.2 COPY INTO", """
-Rebuilding the whole table every day gets expensive. `COPY INTO` loads only files it has not seen before.
+Your table from the last mission is rebuilt from zero every time. With two years of files, that will take all night.
 
 **Mission:** load `sales/` into a table called `sales_copy` using `COPY INTO`.
 """, SQL),
     ("2.3 February arrives", """
-Run `quest.deliver("february")` and a new file lands in the folder.
+A month has passed, and there is another file on the way.
 
-**Mission:** get February into `sales_copy` without loading January twice.
+**Mission:** run `quest.deliver("february")`, and a new file lands in the folder. Get February into `sales_copy` without loading January twice.
 """, 'quest.deliver("february")\n'),
     ("2.4 Auto Loader", """
-Website events arrive all day long. **Auto Loader** watches a folder as a stream and remembers what it has processed.
+The website never sleeps, and it writes a new file with events every few minutes.
 
 **Mission:** use Auto Loader to load the JSON files in `events/` into a table called `bronze_events`.
 
@@ -235,22 +249,6 @@ The game gives you these tables:
 | `live_prices` | The prices the website is using right now |
 
 Missions 3.1 to 3.5 build on each other.
-
-**A reminder about joins**
-
-You will need two kinds in this phase. Imagine `orders` with a lamp and a gift card, and `prices` with only the lamp:
-
-| | What you get |
-|---|---|
-| `orders JOIN prices` | Only the lamp. Rows without a match on both sides are gone |
-| `orders LEFT JOIN prices` | The lamp and the gift card. The gift card has NULL as its price |
-
-```
-SELECT o.product, p.price
-FROM orders o LEFT JOIN prices p ON o.product = p.product
-```
-
-A left join keeps **every row of the table on the left**. Neither of them warns you when rows disappear, so count before and after.
 """, [
     ("3.1 One language, please", """
 Take a look at `raw_orders` first. `LAMP`, ` lamp ` and `lamp` are the same product, and one of the shops writes dates the other way round.
@@ -306,7 +304,7 @@ Somebody ran something on Friday at 17:58 and went home.
 | `clicks` | Website clicks, saved in several small files |
 """, [
     ("4.1 Read the logbook", """
-Delta tables remember everything that was done to them.
+Before you fix anything, find out what happened.
 
 **Mission:** find out which version of `inventory` broke it. Create a table called `culprit` with one row and one column,
 `version`, holding that number.
@@ -403,14 +401,12 @@ The new orders are in the folder `orders/`, inside the path printed below. A tab
 """, [
     ("5.1 The first belt", """
 **Mission:** make a pipeline with a **streaming table** called `bronze_orders` that reads the CSV files in `orders/`.
-
-A streaming table reads each file only once, like Auto Loader in phase 2.
 """, PIPE),
     ("5.2 Quality gate", """
 Some orders have a price of zero, or less. Nobody pays you to take a lamp home.
 
 **Mission:** add a **materialized view** called `silver_orders`, reading from `bronze_orders`, with a rule that drops those rows.
-The pipeline must know it is a quality rule, so that it can count them.
+Use a quality rule, so that the pipeline counts them.
 """, PIPE),
     ("5.3 The reject box", """
 Dropping bad rows is fine. Losing them is not: somebody has to call the shop.
@@ -492,7 +488,7 @@ It works today. Will it still work after somebody "improves" it?
 The game will break the function in three different ways. Your tests have to notice every time.
 """, PY),
     ("8.3 Two worlds", """
-A **bundle** describes a whole project in one file, `databricks.yml`, so it can be deployed the same way every time.
+The new developer wants to try things out. You would rather she did not do it in production.
 
 **Mission:** write `databricks.yml` with
 - a name for the bundle
@@ -513,6 +509,19 @@ Files in, tables out, checked, scheduled, protected and written down. Not bad fo
 
 Run `quest.export_save()` to keep your progress, and tell me what you thought: [open an issue](https://github.com/madsonrick/lakehouse-quest/issues).
 """)
+
+def study_map():
+    lines = ["# Study map", "", "Every topic of the [official exam guide](https://www.databricks.com/learn/certification/data-engineer-associate) "
+             "(August 2026), in our own words, and where this game explains it.", "",
+             "*Notes of phase N* is the part called **For the exam**, near the end of each phase notebook.", ""]
+    for section, topics in STUDY_MAP:
+        lines += [f"## {section}", "", "| Topic | Where |", "|---|---|", *[f"| {t} | {w} |" for t, w in topics], ""]
+    lines += ["This is not an official course. Read the exam guide before you book, because the topics change.", ""]
+    (ROOT / "exam").mkdir(exist_ok=True)
+    (ROOT / "exam" / "study_map.md").write_text("\n".join(lines))
+
+
+study_map()
 
 notebook("exam/practice_exam.ipynb", [("markdown", """
 # Practice exam

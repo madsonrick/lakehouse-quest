@@ -20,12 +20,19 @@ So here:
 
 - **You write the code.** There are no multiple-choice questions and no buttons to click.
 - **You see why it matters.** Each mission starts with a problem, not with a command to memorise.
+- **You learn one idea at a time.** Before each mission there is a short explanation, about a minute long, with an example.
 - **You can be wrong safely.** The game tells you what is off, and any phase can be reset.
 - **You can stop any time.** Phases are short, and your progress is saved.
 
 ## What a mission looks like
 
-In phase 2, the February sales file arrives and you have to load it without loading January again. A common first try is to insert everything once more. The game notices:
+Each one has the same three parts:
+
+1. **The story:** what went wrong at Horizon Retail today.
+2. **Learn:** one idea, explained in about a minute, with an example from another business. Already know it? Skip it.
+3. **Your turn:** you solve the problem, and the game checks the result.
+
+For example, in phase 2, the February sales file arrives and you have to load it without loading January again. A common first try is to insert everything once more. The game notices:
 
 ```
 NOT YET  2.3 February arrives
@@ -88,7 +95,9 @@ This is an early version. If something breaks or a mission is confusing, please 
 Open `exam/practice_exam` at any time. You do not need to finish the game first.
 
 - **Practice exam:** 45 multiple-choice questions in 90 minutes, with the sections and weights of the real one. At the end you see your score in each section, what to review, and an explanation of every mistake. Each exam picks 45 out of 135 questions, so the first three do not repeat any. After that, the ones you got wrong come back first.
+- **For the exam:** near the end of each phase, short comparisons of what the exam asks and the missions do not show: which compute to use, which trigger, how to read the Spark UI, and so on.
 - **Quizzes:** five questions at the end of each phase, from 1 to 8.
+- **[Study map](exam/study_map.md):** every topic of the exam guide, and where the game explains it.
 
 All questions were written for this game, from the topics in the [official exam guide](https://www.databricks.com/learn/certification/data-engineer-associate). They are **not** real exam questions, this is not an official or complete course, and a good score does not promise that you will pass. Found a mistake in a question? Please [open an issue](https://github.com/madsonrick/lakehouse-quest/issues).
 
@@ -126,6 +135,7 @@ The game only creates things whose names start with `horizon_quest`: schemas and
 
 - `engine/quest.py`: engine, game data, checks, hints and reference solutions
 - `engine/questions.py`: questions of the practice exam and the quizzes
+- `tools/lessons.py`: the lesson before each mission, and the notes for the exam
 - `tools/build_notebooks.py`: source of the notebooks. Edit it and run it; do not edit the `.ipynb` files by hand
 - `tests/test_quest.py`: runs on local Spark. Databricks-only commands, pipelines and jobs are simulated
 - `tests/autoplay.ipynb`: plays the whole game on a real workspace. Run it before a release
