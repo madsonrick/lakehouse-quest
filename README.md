@@ -49,6 +49,8 @@ Each mission is worth up to three stars. There are three hints: the first is fre
 
 ## Who it is for
 
+**Level: beginner to intermediate.** You need basic SQL; a little Python helps. The phases get harder as you go.
+
 - People starting with Databricks who already know basic SQL (`SELECT`, `WHERE`, `CREATE TABLE`)
 - Analysts and developers moving into data engineering
 - Anyone who wants hands-on practice while studying for the Data Engineer Associate exam. The phases follow its main topics, but this is not an official or complete course
@@ -64,12 +66,12 @@ Some missions in phases 1, 2, 6 and 8 also use Python.
 | 2. Ingestion | Files pile up, and none of them are clean | `read_files`, `COPY INTO`, Auto Loader, nested JSON, rescued data | Playable |
 | 3. Transformation | The numbers do not add up | Cleaning, joins, window functions, `MERGE` | Playable |
 | 4. Time machine | Somebody broke a table | Delta history, restore, optimization | Playable |
-| 5. Assembly line | Doing it by hand no longer scales | Declarative pipelines, data quality rules | In testing |
-| 6. Autopilot | It has to run while you sleep | Jobs, dependencies, repairing failures | In testing |
+| 5. Assembly line | Doing it by hand no longer scales | Declarative pipelines, data quality rules | Playable |
+| 6. Autopilot | It has to run while you sleep | Jobs, dependencies, repairing failures | Playable |
 | 7. The vault | Not everyone should see everything | Permissions, column masks, row filters | Playable |
-| 8. Delivery | Your work goes to production | Tests and bundles | In testing |
+| 8. Delivery | Your work goes to production | Tests and bundles | Playable |
 
-*Playable* phases were tested from start to finish on Free Edition. *In testing* phases are complete, but were not confirmed there yet.
+All phases were tested from start to finish on Free Edition.
 
 This is an early version. If something breaks or a mission is confusing, please [open an issue](https://github.com/madsonrick/lakehouse-quest/issues).
 
