@@ -40,7 +40,7 @@ You fix it and check again:
 ```
 DONE  2.3 February arrives  ***
 
-Running it twice is safe: that is called idempotent. A plain INSERT would have duplicated January.
+Good to know: Running it twice is safe: that is called idempotent. A plain INSERT would have duplicated January.
 ```
 
 The game looks at the **tables you built**, not at your code. If your solution works, it counts, even if it is not the one I had in mind.
@@ -53,7 +53,7 @@ Each mission is worth up to three stars. There are three hints: the first is fre
 
 - People starting with Databricks who already know some SQL
 - Analysts and developers moving into data engineering
-- Anyone who wants hands-on practice while studying for the Data Engineer Associate exam. The phases follow its main topics, but this is not an official or complete course
+- Anyone studying for the Databricks Certified Data Engineer Associate exam who wants hands-on practice, and a [practice exam](#studying-for-the-certification) to go with it
 
 **What you should know before you start**
 
@@ -83,6 +83,15 @@ All phases were tested from start to finish on Free Edition.
 
 This is an early version. If something breaks or a mission is confusing, please [open an issue](https://github.com/madsonrick/lakehouse-quest/issues).
 
+## Studying for the certification
+
+Open `exam/practice_exam` at any time. You do not need to finish the game first.
+
+- **Practice exam:** 45 multiple-choice questions in 90 minutes, with the sections and weights of the real one. At the end you see your score in each section, what to review, and an explanation of every mistake. There are 90 questions, so the second exam does not repeat the first.
+- **Quizzes:** five questions at the end of each phase, from 1 to 8.
+
+All questions were written for this game, from the topics in the [official exam guide](https://www.databricks.com/learn/certification/data-engineer-associate). They are **not** real exam questions, this is not an official or complete course, and a good score does not promise that you will pass. Found a mistake in a question? Please [open an issue](https://github.com/madsonrick/lakehouse-quest/issues).
+
 ## Start playing
 
 1. Create a [Databricks Free Edition](https://www.databricks.com/learn/free-edition) account.
@@ -102,6 +111,9 @@ This is an early version. If something breaks or a mission is confusing, please 
 | `quest.progress()` | Stars and rank |
 | `quest.deliver("...")` | Receives a new file, when a mission asks for it |
 | `quest.pipeline("...")` / `quest.run_pipeline()` | Saves and runs your pipeline in phase 5 |
+| `quest.quiz(3)` | Five questions about a phase |
+| `quest.exam()` | Starts the practice exam, or goes back to it |
+| `quest.answer("1b 2c")` / `quest.finish()` | Answers questions / ends the exam and shows the result |
 | `quest.export_save()` / `quest.load_save("...")` | Moves your progress to another account |
 | `quest.rebuild(2)` / `quest.restart(2)` | Resets a phase, keeping or erasing its progress |
 | `quest.uninstall()` | Removes the game |
@@ -113,6 +125,7 @@ The game only creates things whose names start with `horizon_quest`: schemas and
 ## Development
 
 - `engine/quest.py`: engine, game data, checks, hints and reference solutions
+- `engine/questions.py`: questions of the practice exam and the quizzes
 - `tools/build_notebooks.py`: source of the notebooks. Edit it and run it; do not edit the `.ipynb` files by hand
 - `tests/test_quest.py`: runs on local Spark. Databricks-only commands, pipelines and jobs are simulated
 - `tests/autoplay.ipynb`: plays the whole game on a real workspace. Run it before a release

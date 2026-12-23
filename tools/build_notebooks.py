@@ -13,6 +13,7 @@ _file = next((p / "engine" / "quest.py" for p in [_here, *_here.parents] if (p /
 if _file is None:
     raise FileNotFoundError("I can't find engine/quest.py. Import the whole repository as a Git folder, not just this notebook.")
 _engine = types.ModuleType("quest_engine")
+_engine.__file__ = str(_file)
 exec(compile(_file.read_text(), str(_file), "exec"), _engine.__dict__)
 quest = _engine.Quest(spark)
 '''
@@ -22,6 +23,7 @@ PY = "# Write your Python here\n"
 
 
 def notebook(path, cells):
+    (ROOT / path).parent.mkdir(exist_ok=True)
     out = []
     for i, (kind, text) in enumerate(cells):
         cell = {"cell_type": kind, "id": f"c{i:02d}", "metadata": {}, "source": text.strip("\n").splitlines(True)}
@@ -34,11 +36,24 @@ def notebook(path, cells):
     (ROOT / path).write_text(json.dumps(nb, indent=1, ensure_ascii=False) + "\n")
 
 
+QUIZ_TEXT = """
+## What do you remember?
+
+Five questions about this phase, if you like. They are in the style of the certification exam, and do not change your stars.
+Run the first cell, and write your answers in the second one, like `quest.answer("1b 2c 3a 4d 5b")`.
+"""
+
+
 def phase(n, path, intro, missions, outro):
     cells = [("markdown", intro), ("code", LOADER + f"quest.start({n})")]
     for number, text, starter in missions:
-        cells += [("markdown", f"## {number}\n{text.strip()}"), ("code", starter), ("code", f'quest.check("{number.split()[0]}")')]
-    notebook(path, cells + [("markdown", outro), ("code", "quest.progress()")])
+        starters = starter if isinstance(starter, list) else [starter]
+        cells += [("markdown", f"## {number}\n{text.strip()}"), *[("code", s) for s in starters],
+                  ("code", f'quest.check("{number.split()[0]}")')]
+    cells.append(("code", "quest.progress()"))
+    if n:
+        cells += [("markdown", QUIZ_TEXT), ("code", f"quest.quiz({n})"), ("code", 'quest.answer("")')]
+    notebook(path, cells + [("markdown", outro)])
 
 
 phase(0, "phases/phase_0_boarding.ipynb", """
@@ -54,6 +69,18 @@ Welcome to **Horizon Retail**. The last data engineer left on Friday, without a 
 Stuck? Run `quest.hint("0.1")`. There are three hints per mission. The first is free, the other two cost one star each.
 
 Run cells one at a time. *Run all* skips the game.
+
+**Two languages in one notebook**
+
+The cells of this notebook are Python, and that is why `quest.check(...)` works. To write SQL, the **first line** of the cell must be `%sql`:
+
+```
+%sql
+-- this is a comment in SQL
+SELECT 1
+```
+
+In a Python cell, comments start with `#`. If a cell with SQL gives you a syntax error, look for a missing `%sql`, or for something written above it.
 """, [
     ("0.1 Sign the crew list", """
 Everyone on the team signs in.
@@ -67,8 +94,8 @@ The office door needs a code, and nobody wrote it down. Well, almost nobody.
 
 **Mission:** create a table called `door` with one column, `code`, holding the right code.
 
-Ask for a hint in the cell below, then replace it with your SQL.
-""", 'quest.hint("0.2")\n'),
+Ask for a hint in the first cell below. Then write your SQL in the second one.
+""", ['quest.hint("0.2")\n', SQL]),
     ("0.3 Where am I?", """
 A **catalog** is a filing cabinet. A **schema** is a drawer inside it. A **table** is a folder in the drawer.
 You always have one drawer open, and short names point there.
@@ -208,6 +235,22 @@ The game gives you these tables:
 | `live_prices` | The prices the website is using right now |
 
 Missions 3.1 to 3.5 build on each other.
+
+**A reminder about joins**
+
+You will need two kinds in this phase. Imagine `orders` with a lamp and a gift card, and `prices` with only the lamp:
+
+| | What you get |
+|---|---|
+| `orders JOIN prices` | Only the lamp. Rows without a match on both sides are gone |
+| `orders LEFT JOIN prices` | The lamp and the gift card. The gift card has NULL as its price |
+
+```
+SELECT o.product, p.price
+FROM orders o LEFT JOIN prices p ON o.product = p.product
+```
+
+A left join keeps **every row of the table on the left**. Neither of them warns you when rows disappear, so count before and after.
 """, [
     ("3.1 One language, please", """
 Take a look at `raw_orders` first. `LAMP`, ` lamp ` and `lamp` are the same product, and one of the shops writes dates the other way round.
@@ -471,6 +514,31 @@ Files in, tables out, checked, scheduled, protected and written down. Not bad fo
 Run `quest.export_save()` to keep your progress, and tell me what you thought: [open an issue](https://github.com/madsonrick/lakehouse-quest/issues).
 """)
 
+notebook("exam/practice_exam.ipynb", [("markdown", """
+# Practice exam
+
+45 multiple-choice questions in 90 minutes, with the same sections and weights as the **Databricks Certified Data Engineer Associate** exam.
+
+You do not need to finish the game first. A good way to use it:
+1. **Before you study**, to find out what to review. The result shows your score in each section, and which phases to play.
+2. **At the end**, to see how much you have learned. The questions will be different: there are enough for two exams without repeating any.
+
+The questions were written for this game, from the topics in the [official exam guide](https://www.databricks.com/learn/certification/data-engineer-associate). **They are not real exam questions**, and a good score here does not promise that you will pass.
+"""), ("code", LOADER), ("markdown", """
+## Start
+
+The clock starts when you run the next cell. If your session ends, run the cell above and this one again: your answers are saved, but the clock does not stop.
+"""), ("code", "quest.exam()"), ("markdown", """
+## Answer
+
+Write the number and the letter of each answer, like `quest.answer("1b 2c 3a")`, and run the cell. The next questions appear below it.
+Then write the new answers in the same cell. You can change an answer by sending it again.
+"""), ("code", 'quest.answer("")'), ("markdown", "To look at one question again:"), ("code", "quest.question(1)"), ("markdown", """
+## Finish
+
+You will see your result, what to review first, and an explanation of each mistake.
+"""), ("code", "quest.finish()"), ("markdown", "## Your scores so far"), ("code", "quest.results()")])
+
 notebook("tests/autoplay.ipynb", [("markdown", """
 # Autoplay: tests the game on a real workspace
 
@@ -490,6 +558,8 @@ def silent(fn, *args):
 PHASES_TO_TEST = list(_engine.PHASES)      # or, for example, [5, 6, 8]
 
 original, report = copy.deepcopy(quest.state), {}
+report["question_bank"] = "PASS" if len(_engine.bank().EXAM) == 90 else "FAIL"
+print("question bank", report["question_bank"])
 try:
     quest.state = _engine.new_save()
     for phase in PHASES_TO_TEST:
@@ -503,9 +573,10 @@ try:
         for m in info["missions"]:
             t = time.time()
             try:
-                before, _ = silent(quest.check, m)
+                before = bool(silent(quest.check, m)[0])
                 _, played = silent(quest.play_solution, m)
                 after, message = silent(quest.check, m)
+                after = bool(after)
                 ok = after and not before
                 report[m] = "PASS" if ok else f"FAIL before={before} after={after}: {message} | While solving: {played}"
             except Exception as e:

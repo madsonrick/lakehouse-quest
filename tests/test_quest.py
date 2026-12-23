@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -192,6 +193,99 @@ def test_weak_tests_are_caught(quest):
     with open(f"{quest.folder(8)}/databricks.yml", "w") as f:
         f.write("bundle: [not, a, mapping]")
     assert not quest.check("8.3") and not quest.check("8.4")
+
+
+def right_letters(quest, wrong=()):
+    test = quest.state["test"]
+    letters = []
+    for n, i in enumerate(test["ids"], 1):
+        good = "abcd"[engine.options(i, test["seed"]).index(engine.bank().by_id[i][3])]
+        letters.append(f"{n}{good if n not in wrong else 'abcd'[('abcd'.index(good) + 1) % 4]}")
+    return letters
+
+
+def test_question_bank():
+    bank = engine.bank()
+    assert sum(s[1] for s in bank.SECTIONS.values()) == 45
+    for section, (_, amount, _, _) in bank.SECTIONS.items():
+        assert sum(q[1] == section for q in bank.EXAM) == 2 * amount        # two exams without repeats
+    assert len(bank.by_id) == len(bank.EXAM) + len(bank.QUIZ)
+    for q in bank.EXAM + bank.QUIZ:
+        assert len(q) == 6 and len(q[4]) == 3 and len({q[3], *q[4]}) == 4, q[0]
+        assert not re.search(r"\b(option|answer) [a-dA-D]\b", q[5]), q[0]     # the options are shuffled
+    for name, group in (("exam", bank.EXAM), ("quiz", bank.QUIZ)):          # the length must not give it away
+        assert sum(len(q[3]) > max(map(len, q[4])) for q in group) / len(group) < 0.35, name
+        assert sum(len(q[3]) < min(map(len, q[4])) for q in group) / len(group) < 0.35, name
+
+
+def test_exam_from_start_to_finish(quest, capsys):
+    quest.exam()
+    first = list(quest.state["test"]["ids"])
+    assert len(set(first)) == 45
+    letters = right_letters(quest, wrong={3, 40})
+    assert "\n1. " in capsys.readouterr().out
+    quest.answer(" ".join(letters[:9]))
+    assert "\n10. " in capsys.readouterr().out
+    again = engine.Quest(quest.spark)                    # the session ended: nothing is lost
+    again.exam()
+    assert "Answered: 9 of 45" in capsys.readouterr().out
+    again.finish()
+    assert "test" in again.state and "36 question(s) without an answer" in capsys.readouterr().out
+    again.answer("\n".join(letters[9:]))
+    again.finish()
+    out = capsys.readouterr().out
+    assert "RESULT: 43 of 45" in out and out.count("Why:") == 2
+    again.exam()
+    assert not set(first) & set(again.state["test"]["ids"])                 # the second one is all new
+    again.finish(anyway=True)
+    assert [r["right"] for r in again.state["results"]] == [43, 0]
+    again.exam()
+    assert len(again.state["test"]["ids"]) == 45                            # a third one still works
+
+
+def test_exam_time_is_up(quest, capsys):
+    quest.exam()
+    letters = right_letters(quest)
+    quest.answer(letters[0])
+    quest.state["test"]["started"] -= 91 * 60
+    quest.answer(letters[1])
+    assert "Time is up" in (out := capsys.readouterr().out) and "RESULT: 1 of 45" in out
+
+
+def test_quiz(quest, capsys):
+    for phase in range(1, 9):
+        quest.quiz(phase)
+        quest.answer(" ".join(right_letters(quest)))
+        assert "RESULT: 5 of 5" in capsys.readouterr().out
+    assert quest.score() == 0 and "test" not in quest.state
+    quest.exam()
+    quest.quiz(1)
+    assert quest.state["test"]["kind"] == "exam"         # a quiz never replaces an exam
+
+
+def test_answer_formats():
+    assert engine.read_answers("1b 2C, 3) a\n4. d 5-b 6:c 10 a", 45) == {1: "b", 2: "c", 3: "a", 4: "d", 5: "b", 6: "c", 10: "a"}
+    for bad in ("", "b c d", "1e", "46a", "0a", "1b banana", "12"):
+        with pytest.raises(ValueError):
+            engine.read_answers(bad, 45)
+
+
+def test_saves_and_the_exam(quest):
+    old = {"version": 1, "missions": {"0.1": {"done": True, "hints": 0}}, "events": ["exported"]}
+    quest.load_save(engine.encode_save(old))             # a code made before the exam existed
+    assert quest.is_done("0.1") and quest.state["results"] == []
+    quest.exam()
+    quest.finish(anyway=True)
+    quest.exam()
+    kept = engine.validate_save(json.loads(json.dumps(quest.state)))
+    assert kept["test"]["ids"] == quest.state["test"]["ids"] and len(kept["seen"]) == 45
+    assert quest.export_save() is None
+
+
+def test_nothing_extra_on_the_screen(quest):
+    quest.start(0)
+    result = quest.check("0.1")
+    assert not result and repr(result) == ""
 
 
 def test_hints_cost_stars_and_do_not_drop_after_solving(quest, capsys):

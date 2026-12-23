@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -10,7 +11,8 @@ import sys
 import tempfile
 import time
 
-from textwrap import dedent
+from pathlib import Path
+from textwrap import dedent, fill
 
 SAVE_VERSION = 1
 GAME_SCHEMA = "horizon_quest"
@@ -19,6 +21,22 @@ RANKS = [(0, "Visitor"), (10, "Apprentice"), (30, "Data Engineer"), (70, "Senior
 
 class NotYet(Exception):
     """The mission is not solved. The message tells the player why."""
+
+
+class Result:
+    """True or False for code, and nothing on the screen when it is the last line of a cell."""
+
+    def __init__(self, ok):
+        self.ok = bool(ok)
+
+    def __bool__(self):
+        return self.ok
+
+    def __repr__(self):
+        return ""
+
+    def _ipython_display_(self):
+        pass
 
 
 def need(condition, message):
@@ -52,11 +70,73 @@ def validate_save(state):
     for key, value in missions.items():
         if key in MISSIONS:                      # ignore missions this version does not know
             clean[key] = {"done": bool(value["done"]), "hints": max(0, min(3, int(value["hints"])))}
-    return {"version": SAVE_VERSION, "missions": clean, "events": [str(e) for e in events]}
+    clean_state = {"version": SAVE_VERSION, "missions": clean, "events": [str(e) for e in events]}
+    known = {q[0] for q in bank().EXAM + bank().QUIZ}       # saves made before the exam existed have none of this
+    clean_state["seen"] = [i for i in state.get("seen", []) if i in known]
+    clean_state["results"] = [{"date": str(r["date"]), "right": int(r["right"]), "total": int(r["total"]),
+                               "sections": {str(k): [int(v[0]), int(v[1])] for k, v in r["sections"].items()}}
+                              for r in state.get("results", [])]
+    test = state.get("test")
+    if test and all(i in known for i in test["ids"]):
+        clean_state["test"] = test
+    return clean_state
 
 
 def new_save():
-    return {"version": SAVE_VERSION, "missions": {}, "events": []}
+    return {"version": SAVE_VERSION, "missions": {}, "events": [], "seen": [], "results": []}
+
+
+# ---------------------------------------------------------------- practice exam
+EXAM_MINUTES = 90
+PAGE = 9
+_BANK = {}
+
+
+def bank():
+    """The question bank, in questions.py next to this file."""
+    if not _BANK:
+        path = Path(__file__).parent / "questions.py"
+        exec(compile(path.read_text(), str(path), "exec"), _BANK)
+    return _Bank(_BANK)
+
+
+class _Bank:
+    def __init__(self, values):
+        self.SECTIONS, self.EXAM, self.QUIZ = values["SECTIONS"], values["EXAM"], values["QUIZ"]
+        self.by_id = {q[0]: q for q in self.EXAM + self.QUIZ}
+
+
+def draw_exam(seen, chooser):
+    """45 questions with the weights of the real exam, preferring the ones not seen yet."""
+    chosen = []
+    for section, (_, amount, _, _) in bank().SECTIONS.items():
+        pool = [q[0] for q in bank().EXAM if q[1] == section]
+        chooser.shuffle(pool)
+        pool.sort(key=lambda i: i in seen)          # stable: unseen first, in random order
+        chosen += pool[:amount]
+    chooser.shuffle(chosen)
+    return chosen
+
+
+def options(question_id, seed):
+    """The four answers in the order of this test. The order depends only on the test and the question."""
+    q = bank().by_id[question_id]
+    answers = [q[3], *q[4]]
+    random.Random(f"{seed}-{question_id}").shuffle(answers)
+    return answers
+
+
+def read_answers(text, total):
+    """Reads '1b 2c', '1) b, 2) c' or one per line."""
+    text = str(text)
+    found = re.findall(r"(\d+)\s*[).:\-]?\s*([a-dA-D])(?![a-zA-Z0-9])", text)
+    rest = re.sub(r"(\d+)\s*[).:\-]?\s*([a-dA-D])(?![a-zA-Z0-9])", "", text)
+    if re.search(r"\w", rest) or not found:
+        raise ValueError('Write the number and the letter of each answer, like this: quest.answer("1b 2c 3a")')
+    wrong = [n for n, _ in found if not 1 <= int(n) <= total]
+    if wrong:
+        raise ValueError(f"There is no question {wrong[0]}. The questions go from 1 to {total}.")
+    return {int(n): letter.lower() for n, letter in found}
 
 
 # ---------------------------------------------------------------- game data
@@ -320,7 +400,7 @@ class Quest:
     def export_save(self):
         """Print a code that restores your progress in any account."""
         self._event("exported")
-        code = encode_save(self.state)
+        code = encode_save({k: v for k, v in self.state.items() if k != "test"})    # a test in progress stays here
         print("Your save code (one line, keep it somewhere safe):\n")
         print(code)
 
@@ -484,7 +564,7 @@ class Quest:
             update = self.client.pipelines.start_update(pipeline).update_id
         except ResourceConflict:
             print("The pipeline is still busy with another run. Wait a minute and try again.")
-            return False
+            return Result(False)
         print("Running the pipeline. This takes about a minute...")
         deadline = time.time() + minutes * 60
         while time.time() < deadline:
@@ -500,7 +580,7 @@ class Quest:
             print("\n".join(errors[:3]) or "Open the pipeline in Jobs & Pipelines to see the error.")
         else:
             print(f"See it in Jobs & Pipelines, under the name {self.schema(5)}.")
-        return state == "COMPLETED"
+        return Result(state == "COMPLETED")
 
     # ---- jobs (phase 6)
     def _job(self):
@@ -523,7 +603,7 @@ class Quest:
             m["check"](self)
         except NotYet as e:
             print(f"NOT YET  {mission} {m['title']}\n\n{e}\n\nStuck? Run quest.hint(\"{mission}\")")
-            return False
+            return Result(False)
         entry = self._entry(mission)
         first_time = not entry["done"]
         entry["done"] = True
@@ -531,12 +611,14 @@ class Quest:
         self._use(int(mission.split(".")[0]))
         print(f"DONE  {mission} {m['title']}  {self._stars(mission)}")
         if first_time:
-            print(f"\n{m['lesson']}")
+            print(f"\nGood to know: {m['lesson']}")
         phase = int(mission.split(".")[0])
         if first_time and all(self.is_done(x) for x in PHASES[phase]["missions"]):
             print(f"\n=== Phase {phase} complete: {PHASES[phase]['title']} ===")
             print(f"Rank: {self.rank()}. Run quest.export_save() to keep a copy of your progress.")
-        return True
+            if phase in {q[1] for q in bank().QUIZ}:
+                print(f"Want to check what you remember? Run quest.quiz({phase}).")
+        return Result(True)
 
     def hint(self, mission):
         """Show the next hint. The third one is the full solution."""
@@ -575,6 +657,141 @@ class Quest:
         else:
             exec(compile(text, f"mission {mission}", "exec"), {"spark": self.spark, "quest": self})
 
+    # ---- practice exam and quizzes
+    def exam(self):
+        """Start a practice exam, or go back to the one in progress."""
+        test = self.state.get("test")
+        if test and test["kind"] == "quiz":
+            test = None
+        if test is None:
+            seed = random.randrange(10**9)
+            test = {"kind": "exam", "seed": seed, "started": time.time(), "answers": {},
+                    "ids": draw_exam(set(self.state["seen"]), random.Random(seed))}
+            self.state["test"] = test
+            self._write_save()
+            print(f"PRACTICE EXAM: {len(test['ids'])} questions, {EXAM_MINUTES} minutes. The clock is running.\n\n"
+                  "Answer with quest.answer(\"1b 2c 3a\"). You can send a few at a time, and change your mind.\n"
+                  "These questions were written for this game. They are not from the real exam.")
+        elif self._minutes_left(test) <= 0:
+            print("The time of this exam is over.")
+            return self.finish(anyway=True)
+        self._next_page(test)
+
+    def quiz(self, phase):
+        """Five questions about a phase. No clock and no stars."""
+        ids = [q[0] for q in bank().QUIZ if q[1] == phase]
+        if not ids:
+            raise ValueError("There are quizzes for phases 1 to 8, like quest.quiz(3).")
+        if self.state.get("test", {}).get("kind") == "exam":
+            print("You have a practice exam in progress. Go back to it with quest.exam(), or end it with quest.finish().")
+            return
+        self.state["test"] = {"kind": "quiz", "seed": random.randrange(10**9), "started": time.time(), "answers": {}, "ids": ids}
+        self._write_save()
+        print(f"QUIZ: phase {phase}, {PHASES[phase]['title']}\n\nAnswer all five like this: quest.answer(\"1b 2c 3a 4d 5b\")")
+        self._next_page(self.state["test"])
+
+    def _test(self):
+        if "test" not in self.state:
+            raise ValueError("There is nothing to answer. Start with quest.exam(), or quest.quiz(n) for one phase.")
+        return self.state["test"]
+
+    def _minutes_left(self, test):
+        return EXAM_MINUTES - (time.time() - test["started"]) / 60
+
+    def _print_question(self, test, number):
+        question = bank().by_id[test["ids"][number - 1]]
+        mark = test["answers"].get(str(number))
+        print("\n" + fill(f"{number}. {question[2]}", 96, subsequent_indent="   ") + (f"   (your answer: {mark})" if mark else ""))
+        for letter, text in zip("abcd", options(question[0], test["seed"])):
+            print(fill(f"{letter}) {text}", 96, initial_indent="   ", subsequent_indent="      "))
+
+    def _next_page(self, test):
+        total = len(test["ids"])
+        missing = [n for n in range(1, total + 1) if str(n) not in test["answers"]]
+        if test["kind"] == "exam":
+            print(f"\nAnswered: {total - len(missing)} of {total}. Time left: {max(0, self._minutes_left(test)):.0f} minutes.")
+        if not missing:
+            print("You have answered everything. Look at any question again with quest.question(12), or end with quest.finish().")
+            return
+        for number in missing[:PAGE]:
+            self._print_question(test, number)
+
+    def question(self, number):
+        """Show one question of the current test again."""
+        test = self._test()
+        if number not in range(1, len(test["ids"]) + 1):
+            raise ValueError(f"The questions go from 1 to {len(test['ids'])}.")
+        self._print_question(test, number)
+
+    def answer(self, text):
+        """Send answers, like "1b 2c 3a", and see the next questions."""
+        test = self._test()
+        if test["kind"] == "exam" and self._minutes_left(test) <= 0:
+            print("Time is up. These last answers were not counted.")
+            return self.finish(anyway=True)
+        for number, letter in read_answers(text, len(test["ids"])).items():
+            test["answers"][str(number)] = letter
+        self._write_save()
+        if test["kind"] == "quiz" and len(test["answers"]) == len(test["ids"]):
+            return self.finish()
+        self._next_page(test)
+
+    def finish(self, anyway=False):
+        """End the current test and see the result, with an explanation of each mistake."""
+        test = self._test()
+        missing = len(test["ids"]) - len(test["answers"])
+        if missing and not anyway:
+            print(f"{missing} question(s) without an answer count as wrong. To end now, run quest.finish(anyway=True).")
+            return
+        sections, mistakes = {}, []
+        for number, question_id in enumerate(test["ids"], 1):
+            question = bank().by_id[question_id]
+            chosen = test["answers"].get(str(number))
+            given = options(question_id, test["seed"])["abcd".index(chosen)] if chosen else None
+            tally = sections.setdefault(str(question[1]), [0, 0])
+            tally[1] += 1
+            if given == question[3]:
+                tally[0] += 1
+            else:
+                mistakes.append((number, question, given))
+        right, total = sum(v[0] for v in sections.values()), len(test["ids"])
+        print(f"RESULT: {right} of {total} ({100 * right / total:.0f}%)")
+        if test["kind"] == "exam":
+            self._report(sections)
+            self.state["results"] = (self.state["results"] + [
+                {"date": time.strftime("%Y-%m-%d"), "right": right, "total": total, "sections": sections}])[-10:]
+            self.state["seen"] = sorted(set(self.state["seen"]) | set(test["ids"]))
+        for number, question, given in mistakes:
+            print("\n" + fill(f"{number}. {question[2]}", 96, subsequent_indent="   "))
+            print(fill(f"You said: {given or 'nothing'}", 96, initial_indent="   ", subsequent_indent="      "))
+            print(fill(f"Right:    {question[3]}", 96, initial_indent="   ", subsequent_indent="      "))
+            print(fill(f"Why:      {question[5]}", 96, initial_indent="   ", subsequent_indent="      "))
+        if not mistakes:
+            print("\nNot a single mistake. Well done.")
+        del self.state["test"]
+        self._write_save()
+
+    def _report(self, sections):
+        print()
+        review = []
+        for number, (name, _, weight, where) in bank().SECTIONS.items():
+            right, total = sections.get(str(number), [0, 0])
+            print(f"  {name:<34} {right:>2} of {total:<2}   {weight:>3} of the real exam")
+            if total and right / total < 0.8:
+                review.append((right / total, name, where))
+        if review:
+            print("\nReview first:")
+            for _, name, where in sorted(review):
+                print(f"  - {name}: {where}")
+        print("\nThis is a practice score. The game cannot tell whether you will pass the real exam.")
+
+    def results(self):
+        """Show the scores of your practice exams."""
+        if not self.state["results"]:
+            print("No practice exams yet. Start one with quest.exam().")
+        for r in self.state["results"]:
+            print(f"{r['date']}   {r['right']} of {r['total']} ({100 * r['right'] / r['total']:.0f}%)")
+
     # ---- score
     def _stars(self, mission):
         entry = self.state["missions"].get(mission, {})
@@ -606,6 +823,11 @@ class Quest:
             quest.deliver("...")    receive a new file (phases 2 and 5)
             quest.pipeline("...")   save and run your pipeline (phase 5)
             quest.run_pipeline()    run it again
+            quest.quiz(n)           five questions about a phase
+            quest.exam()            practice exam: 45 questions, 90 minutes
+            quest.answer("1b 2c")   answer the quiz or the exam
+            quest.finish()          end the exam and see the result
+            quest.results()         scores of your practice exams
             quest.export_save()     get a save code
             quest.load_save("...")  restore a save code
             quest.rebuild(n)        reset the tables of a phase, keep progress
@@ -1791,7 +2013,7 @@ def test_rejects_impossible_discount():
     "8.4": M("The job as code", check_8_4,
         ["Keep what you have and add resources > jobs > (a name of your choice) > tasks.",
          "Each task needs a task_key and, here, spark_python_task > python_file: ./nightly_report.py. On serverless it also needs environment_key: default, "
-         "and the job needs environments with that key."],
+         "and the job needs a list called environments with that key: it says which version and libraries the task runs with."],
         "code = \'\'\'\n" + BUNDLE + """
 resources:
   jobs:
