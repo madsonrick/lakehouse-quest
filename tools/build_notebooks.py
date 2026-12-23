@@ -289,7 +289,7 @@ While you are here: last month the stock of lamps was -12 for two days.
 
 **Mission:** cluster `clicks` by `store_id` and reorganise its files.
 """, SQL),
-], "### Next: `phase_7_the_vault`\n\nPhases 5 and 6 are still being built. Phase 7 does not depend on them.")
+], "### Next: `phase_5_assembly_line`")
 
 phase(7, "phases/phase_7_the_vault.ipynb", """
 # Phase 7: The vault
@@ -338,159 +338,138 @@ Marketing wants to know how many customers there are in each region. They do not
 and let `account users` read it. They must not be able to read `customers` directly.
 """, SQL),
 ], """
-### That is all for now
-
-Phases 5, 6 and 8 are on the way. Run `quest.export_save()` to keep your progress.
+### Next: `phase_8_delivery`
 """)
 
-LAB_SETUP = '''import base64, json, time, uuid
-from datetime import timedelta
-from databricks.sdk import WorkspaceClient
-from databricks.sdk.service import jobs, pipelines, workspace
+PIPE = 'quest.pipeline("""\n-- Write your pipeline here\n""")\n'
+JOBS = "from databricks.sdk import WorkspaceClient\nfrom databricks.sdk.service import jobs\n\nw = WorkspaceClient()\n# Write your Python here, or use the Jobs & Pipelines screen\n"
 
-w = WorkspaceClient()
-RUN = uuid.uuid4().hex[:6]
-CATALOG = spark.sql("SELECT current_catalog()").first()[0]
-SCHEMA = f"horizon_quest_lab_{RUN}"
-FOLDER = f"/Workspace/Users/{w.current_user.me().user_name}/horizon_quest_lab_{RUN}"
-RESULTS, CREATED = {}, {"jobs": [], "pipelines": []}
+phase(5, "phases/phase_5_assembly_line.ipynb", """
+# Phase 5: Assembly line
 
-def check(name):
-    def run(fn):
-        start = time.time()
-        try:
-            status, detail = "PASS", fn()
-        except Exception as e:
-            status, detail = "FAIL", f"{type(e).__name__}: {str(e)[:500]}"
-        RESULTS[name] = {"status": status, "seconds": round(time.time() - start), "detail": detail}
-        print(f"[{status}] {name}: {detail}")
-    return run
+Until now, every new file meant running your queries again, in the right order. With three tables, that is annoying. With three hundred, it is a job nobody wants.
 
-def upload(name, text):
-    """Create a Python notebook in the lab folder."""
-    w.workspace.import_(path=f"{FOLDER}/{name}", format=workspace.ImportFormat.SOURCE, language=workspace.Language.PYTHON,
-                        content=base64.b64encode(text.encode()).decode(), overwrite=True)
-    return f"{FOLDER}/{name}"
+A **declarative pipeline** turns that around. You describe the tables you want, and Databricks works out the order, what is new and what to update.
 
-spark.sql(f"CREATE SCHEMA `{CATALOG}`.`{SCHEMA}`")
-w.workspace.mkdirs(FOLDER)
-print(SCHEMA, FOLDER)
-'''
+**How this phase works**
+- Write the whole pipeline as SQL inside `quest.pipeline(...)`. The game saves it, runs it and tells you how it went. Each run takes about a minute.
+- The code you send **replaces** the previous one, so from one mission to the next, **keep what you had and add to it**.
+- You can see the pipeline drawn on the screen: open **Jobs & Pipelines** and look for `horizon_quest_p5`.
 
-notebook("tests/lab_phases_5_6_8.ipynb", [("markdown", """
-# Lab: what do phases 5, 6 and 8 need?
+The new orders are in the folder `orders/`, inside the path printed below. A table called `stores` is there too.
+""", [
+    ("5.1 The first belt", """
+**Mission:** make a pipeline with a **streaming table** called `bronze_orders` that reads the CSV files in `orders/`.
 
-For maintainers. Finds out which pipeline, job and test features work on this account, before writing the missions.
-**Run all**, wait (it can take 10 minutes or more), then copy the JSON at the end.
+A streaming table reads each file only once, like Auto Loader in phase 2.
+""", PIPE),
+    ("5.2 Quality gate", """
+Some orders have a price of zero, or less. Nobody pays you to take a lamp home.
 
-It creates its own schema, workspace folder, jobs and one pipeline, none of them scheduled, and deletes them in the last cell.
-It does not touch the game or your save.
-"""), ("code", LAB_SETUP), ("markdown", "## Phase 5: declarative pipeline"), ("code", '''
-@check("pipeline_with_expectations")
-def _():
-    path = upload("pipeline_code", """# Databricks notebook source
-import dlt
+**Mission:** add a **materialized view** called `silver_orders`, reading from `bronze_orders`, with a rule that drops those rows.
+The pipeline must know it is a quality rule, so that it can count them.
+""", PIPE),
+    ("5.3 The reject box", """
+Dropping bad rows is fine. Losing them is not: somebody has to call the shop.
 
-@dlt.table
-def bronze():
-    return spark.createDataFrame([(1, 10.0), (2, -5.0), (3, 7.5)], "id INT, amount DOUBLE")
+**Mission:** add `quarantine_orders`, a materialized view with exactly the rows that `silver_orders` refuses.
+""", PIPE),
+    ("5.4 End of the line", """
+**Mission:** add `gold_revenue`, a materialized view with the columns `region` and `revenue` (price times quantity), using only the good orders.
+""", PIPE),
+    ("5.5 Day two", """
+Tomorrow has come, and with it another file.
 
-@dlt.table
-@dlt.expect_or_drop("positive_amount", "amount > 0")
-def silver():
-    return dlt.read("bronze")
+**Mission:** run `quest.deliver("day_2")` and bring all four tables up to date.
+""", 'quest.deliver("day_2")\n'),
+], "### Next: `phase_6_autopilot`")
+
+phase(6, "phases/phase_6_autopilot.ipynb", """
+# Phase 6: Autopilot
+
+The director wants her report on her desk at eight in the morning. You want to be asleep at two.
+
+Both are possible. That is what **jobs** are for.
+
+The game has put two notebooks in the folder printed below:
+
+| Notebook | What it does |
+|---|---|
+| `load_sales` | Converts the sales of the day to dollars |
+| `build_report` | Makes the report, using the result of `load_sales` |
+
+You can solve this phase on the **Jobs & Pipelines** screen, in Python, or with a bit of both. The game looks at the job, not at how you made it.
+""", [
+    ("6.1 The night shift", """
+**Mission:** create a job called `horizon_quest_nightly` with one task, called `load`, that runs the notebook `load_sales`.
+""", JOBS),
+    ("6.2 One after the other", """
+**Mission:** add a second task to the same job, called `report`, that runs `build_report`, but only after `load` has finished.
+""", JOBS),
+    ("6.3 It broke", """
+**Mission:** run the job and wait for it to finish, which takes about a minute. It will fail. That is not your fault.
+
+Find the task that caused the problem, and write its name in a table called `incident`, with one row and one column, `task`.
+""", JOBS),
+    ("6.4 Repair, do not repeat", """
+**Mission:** read the error message of that task and fix what is missing. Then make **the same run** finish, without starting a new one.
+""", JOBS),
+    ("6.5 Try again before you wake me", """
+Sometimes the problem is just the network, and it goes away in a minute.
+
+**Mission:** make the task `load` try again by itself when it fails. Keep the rest of the job as it is.
+""", JOBS),
+    ("6.6 Two in the morning", """
+**Mission:** schedule the job for every day at 2:00, in your time zone. Then leave the schedule **paused**, so the game does not spend your free quota every night.
+""", JOBS),
+], "### Next: `phase_7_the_vault`")
+
+phase(8, "phases/phase_8_delivery.ipynb", """
+# Phase 8: Delivery
+
+A new developer starts on Monday. She will ask where the code is, how she can test it, and how it gets to production.
+
+"In my notebook", "you run it and see" and "I click on things" are not the answers you want to give.
+
+In this phase you write **files**, in the folder printed below. From Python, that is `with open("...", "w") as f:`.
+You can also open the folder in the workspace and use the editor.
+""", [
+    ("8.1 Out of the notebook", """
+The rule for discounts has been copied into eleven notebooks. In three of them, it is wrong.
+
+**Mission:** write a file called `discounts.py` with a function `final_price(price, percent)` that
+- returns the price after the discount, rounded to two decimal places
+- raises `ValueError` when `percent` is below 0 or above 100
+""", PY),
+    ("8.2 Prove it", """
+It works today. Will it still work after somebody "improves" it?
+
+**Mission:** write `test_discounts.py` with at least three tests for `final_price`, using `pytest`.
+
+The game will break the function in three different ways. Your tests have to notice every time.
+""", PY),
+    ("8.3 Two worlds", """
+A **bundle** describes a whole project in one file, `databricks.yml`, so it can be deployed the same way every time.
+
+**Mission:** write `databricks.yml` with
+- a name for the bundle
+- a target called `dev`, in development mode, which is the default
+- a target called `prod`, in production mode
+""", PY),
+    ("8.4 The job as code", """
+In phase 6 you made a job by hand. If somebody deletes it, it is gone.
+
+**Mission:** add a job to `databricks.yml` that runs the file `nightly_report.py`, which is already in the folder. Keep what you had.
+
+The game checks the file. It does not deploy anything.
+""", PY),
+], """
+### You made it
+
+Files in, tables out, checked, scheduled, protected and written down. Not bad for a first week.
+
+Run `quest.export_save()` to keep your progress, and tell me what you thought: [open an issue](https://github.com/madsonrick/lakehouse-quest/issues).
 """)
-    p = w.pipelines.create(name=f"quest_lab_{RUN}", catalog=CATALOG, schema=SCHEMA, serverless=True, continuous=False,
-                           libraries=[pipelines.PipelineLibrary(notebook=pipelines.NotebookLibrary(path=path))])
-    CREATED["pipelines"].append(p.pipeline_id)
-    update = w.pipelines.start_update(p.pipeline_id).update_id
-    for _i in range(90):
-        state = w.pipelines.get_update(p.pipeline_id, update).update.state.value
-        if state in ("COMPLETED", "FAILED", "CANCELED"):
-            break
-        time.sleep(10)
-    if state != "COMPLETED":
-        errors = [e.message for e in w.pipelines.list_pipeline_events(p.pipeline_id, max_results=25) if e.level and e.level.value == "ERROR"]
-        raise RuntimeError(f"{state}: {errors[:2]}")
-    n = spark.table(f"`{CATALOG}`.`{SCHEMA}`.silver").count()
-    assert n == 2, n
-    return "bad row dropped by the expectation"
-
-@check("pipeline_event_log")
-def _():
-    n = spark.sql(f"SELECT * FROM event_log('{CREATED['pipelines'][0]}') WHERE event_type = 'flow_progress'").count()
-    return f"{n} flow_progress events"
-'''), ("markdown", "## Phase 6: jobs"), ("code", '''
-def describe(run):
-    run = w.jobs.get_run(run.run_id)
-    detail = run.status.termination_details if run.status else None
-    return {"legacy_result": str(run.state.result_state) if run.state else None,
-            "code": str(detail.code) if detail else None, "type": str(detail.type) if detail else None,
-            "tasks": {t.task_key: str(t.state.result_state) if t.state else None for t in run.tasks or []}}
-
-def wait(run_id, minutes=10):
-    for _i in range(minutes * 12):
-        run = w.jobs.get_run(run_id)
-        if run.state and run.state.life_cycle_state.value in ("TERMINATED", "SKIPPED", "INTERNAL_ERROR"):
-            return run
-        time.sleep(5)
-    raise TimeoutError("job still running")
-
-def notebook_task(key, path, after=None):
-    return jobs.Task(task_key=key, notebook_task=jobs.NotebookTask(notebook_path=path),
-                     depends_on=[jobs.TaskDependency(task_key=after)] if after else None)
-
-@check("condition_only_job")
-def _():
-    job = w.jobs.create(name=f"quest_lab_gate_{RUN}", tasks=[jobs.Task(task_key="gate",
-        condition_task=jobs.ConditionTask(op=jobs.ConditionTaskOp.EQUAL_TO, left="1", right="1"))])
-    CREATED["jobs"].append(job.job_id)
-    return describe(wait(w.jobs.run_now(job_id=job.job_id).run_id))
-
-@check("two_notebook_tasks_fail_and_repair")
-def _():
-    table = f"`{CATALOG}`.`{SCHEMA}`.job_input"
-    first = upload("task_1", f"# Databricks notebook source\\nprint(spark.table('{table}').count())")
-    second = upload("task_2", "# Databricks notebook source\\nprint('done')")
-    job = w.jobs.create(name=f"quest_lab_tasks_{RUN}", tasks=[notebook_task("load", first), notebook_task("report", second, "load")])
-    CREATED["jobs"].append(job.job_id)
-    run = wait(w.jobs.run_now(job_id=job.job_id).run_id)          # fails: the table does not exist yet
-    before = describe(run)
-    spark.sql(f"CREATE TABLE {table} AS SELECT 1 AS id")
-    w.jobs.repair_run(run_id=run.run_id, rerun_all_failed_tasks=True)
-    time.sleep(10)
-    return {"before": before, "after_repair": describe(wait(run.run_id))}
-'''), ("markdown", "## Phase 8: tests"), ("code", '''
-@check("pytest_available")
-def _():
-    import pytest
-    return pytest.__version__
-
-@check("run_pytest_from_notebook")
-def _():
-    import os, sys, tempfile, pytest
-    folder = tempfile.mkdtemp()
-    with open(f"{folder}/test_sample.py", "w") as f:
-        f.write("def test_ok():\\n    assert 1 + 1 == 2\\n")
-    sys.dont_write_bytecode = True
-    code = pytest.main([folder, "-q", "-p", "no:cacheprovider"])
-    assert code == 0, code
-    return "OK"
-
-@check("databricks_cli_in_notebook")
-def _():
-    import shutil
-    return shutil.which("databricks") or "not installed"
-'''), ("markdown", "## Report\n\nCopy the JSON below."), ("code", "print(json.dumps(RESULTS, indent=2, default=str))"),
-    ("markdown", "## Clean up\n\nDeletes only what this lab created."), ("code", '''
-for job_id in CREATED["jobs"]:
-    w.jobs.delete(job_id=job_id)
-for pipeline_id in CREATED["pipelines"]:
-    w.pipelines.delete(pipeline_id=pipeline_id)
-spark.sql(f"DROP SCHEMA IF EXISTS `{CATALOG}`.`{SCHEMA}` CASCADE")
-w.workspace.delete(FOLDER, recursive=True)
-print("Clean.")
-''')])
 
 notebook("tests/autoplay.ipynb", [("markdown", """
 # Autoplay: tests the game on a real workspace
@@ -508,7 +487,7 @@ def silent(fn, *args):
         value = fn(*args)
     return value, out.getvalue().strip()[-300:]
 
-PHASES_TO_TEST = list(_engine.PHASES)      # or, for example, [3, 4, 7]
+PHASES_TO_TEST = list(_engine.PHASES)      # or, for example, [5, 6, 8]
 
 original, report = copy.deepcopy(quest.state), {}
 try:

@@ -3,13 +3,18 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
+import subprocess
+import sys
+import tempfile
+import time
 
 from textwrap import dedent
 
 SAVE_VERSION = 1
 GAME_SCHEMA = "horizon_quest"
-RANKS = [(0, "Visitor"), (10, "Apprentice"), (30, "Data Engineer"), (60, "Senior Data Engineer"), (90, "Lakehouse Keeper")]
+RANKS = [(0, "Visitor"), (10, "Apprentice"), (30, "Data Engineer"), (70, "Senior Data Engineer"), (120, "Lakehouse Keeper")]
 
 
 class NotYet(Exception):
@@ -141,6 +146,74 @@ CUSTOMERS = [(1, "Ana", "ana@example.com", "south"), (2, "Bruno", "bruno@example
              (3, "Carla", "carla@example.com", "south"), (4, "Davi", "davi@example.com", "northeast")]
 
 
+# Phase 5: rows with a price of zero or less are mistakes
+def _day(first, count):
+    return [(first + i, i % 4 + 1, -1.0 if i % 9 == 4 else 0.0 if i % 13 == 7 else 10.0 + i, i % 3 + 1) for i in range(count)]
+
+
+DAYS = {"day_1": _day(100, 40), "day_2": _day(200, 25)}
+
+
+def _day_csv(day):
+    return "order_id,store_id,price,quantity\n" + "".join(",".join(map(str, r)) + "\n" for r in DAYS[day])
+
+
+# Phase 6
+JOB_NAME = "horizon_quest_nightly"
+LOAD_TASK = """# Databricks notebook source
+# Task "load": converts the sales of the day to dollars
+rate = spark.table("{schema}.exchange_rate").first()["rate"]
+spark.sql(f"CREATE OR REPLACE TABLE {schema}.nightly_sales AS SELECT order_id, amount * {{rate}} AS usd FROM {schema}.sales")
+"""
+REPORT_TASK = """# Databricks notebook source
+# Task "report": needs the table created by "load"
+spark.sql("CREATE OR REPLACE TABLE {schema}.nightly_report AS SELECT count(*) AS orders, sum(usd) AS usd FROM {schema}.nightly_sales")
+"""
+
+# Phase 8
+GOOD_DISCOUNT = """def final_price(price, percent):
+    if not 0 <= percent <= 100:
+        raise ValueError("percent must be between 0 and 100")
+    return round(price * (1 - percent / 100), 2)
+"""
+BROKEN_DISCOUNTS = {
+    "it ignores the discount": GOOD_DISCOUNT.replace("price * (1 - percent / 100)", "price"),
+    "it accepts a discount of 150%": GOOD_DISCOUNT.replace("<= 100:", "<= 1000:"),
+    "it does not round to cents": GOOD_DISCOUNT.replace("round(price * (1 - percent / 100), 2)", "price * (1 - percent / 100)"),
+}
+HIDDEN_TESTS = """import pytest
+from discounts import final_price
+
+def test_normal():
+    assert final_price(100, 10) == 90
+
+def test_limits():
+    assert final_price(80, 0) == 80 and final_price(80, 100) == 0
+
+def test_rounding():
+    assert final_price(9.99, 15) == 8.49
+
+@pytest.mark.parametrize("percent", [-1, 101, 150])
+def test_invalid(percent):
+    with pytest.raises(ValueError):
+        final_price(100, percent)
+"""
+
+
+def run_pytest(files):
+    """Run pytest on some files in a separate process. Returns (passed everything, output)."""
+    folder = tempfile.mkdtemp()
+    try:
+        for name, text in files.items():
+            with open(f"{folder}/{name}", "w") as f:
+                f.write(text)
+        done = subprocess.run([sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider", folder],
+                              cwd=folder, capture_output=True, text=True, timeout=120)
+        return done.returncode == 0, done.stdout + done.stderr
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def values(rows):
     """Rows as a SQL VALUES list."""
     def one(v):
@@ -158,6 +231,8 @@ class Quest:
         self.sql(f"CREATE VOLUME IF NOT EXISTS `{self.catalog}`.`{GAME_SCHEMA}`.`saves`")
         self.save_path = f"/Volumes/{self.catalog}/{GAME_SCHEMA}/saves/save.json"
         self.phase = None
+        self.users_root = "/Workspace/Users"
+        self._client = None
         self.state = self._read_save()
 
     # ---- helpers
@@ -169,6 +244,29 @@ class Quest:
 
     def landing(self, phase):
         return f"/Volumes/{self.catalog}/{self.schema(phase)}/landing"
+
+    @property
+    def client(self):
+        """Databricks SDK client, used by the phases about pipelines and jobs."""
+        if self._client is None:
+            from databricks.sdk import WorkspaceClient
+            self._client = WorkspaceClient()
+        return self._client
+
+    def folder(self, phase):
+        return f"{self.users_root}/{self.client.current_user.me().user_name}/{self.schema(phase)}"
+
+    def _upload_notebook(self, path, text, language):
+        from databricks.sdk.service import workspace
+        self.client.workspace.import_(path=path, format=workspace.ImportFormat.SOURCE, overwrite=True,
+                                      language=getattr(workspace.Language, language),
+                                      content=base64.b64encode(text.encode()).decode())
+
+    def _read(self, phase, name):
+        path = f"{self.folder(phase)}/{name}"
+        need(os.path.exists(path), f"There is no file at {path}")
+        with open(path) as f:
+            return f.read()
 
     def full(self, phase, name):
         return f"`{self.catalog}`.`{self.schema(phase)}`.`{name}`"
@@ -246,7 +344,8 @@ class Quest:
         info = PHASES[phase]
         print(f"PHASE {phase}: {info['title']}\n")
         print(f"  Catalog: {self.catalog}\n  Schema:  {self.schema(phase)}"
-              + (f"\n  Files:   {self.landing(phase)}" if phase in (1, 2) else "") + "\n")
+              + (f"\n  Files:   {self.landing(phase)}" if phase in (1, 2, 5) else "")
+              + (f"\n  Folder:  {self.folder(phase)}" if phase in (6, 8) else "") + "\n")
         self._missions(phase)
 
     def restart(self, phase):
@@ -277,12 +376,16 @@ class Quest:
         """
         if not self._schema_exists(phase):
             return
+        if "clear" in PHASES[phase]:
+            PHASES[phase]["clear"](self)
         where = f"`{self.catalog}`.`{self.schema(phase)}`"
         if phase == 1:
             self.sql(f"DROP SCHEMA IF EXISTS {where} CASCADE")
             return
         views = {r["viewName"] for r in self.sql(f"SHOW VIEWS IN {where}").collect() if not r["isTemporary"]}
         tables = {r["tableName"] for r in self.sql(f"SHOW TABLES IN {where}").collect() if not r["isTemporary"]}
+        if phase == 5:      # deleting the pipeline removes its tables, but not always at once
+            views, tables = set(), tables & {"stores"}
         for name in views:
             self.sql(f"DROP VIEW IF EXISTS {self.full(phase, name)}")
         for name in tables - views:
@@ -307,6 +410,8 @@ class Quest:
         done = [m for m in PHASES[phase]["missions"] if self.is_done(m)]
         if done:
             print("Rebuilding what you had finished in this phase...")
+        if phase == 5:
+            done = done[-1:]     # each solution contains the previous ones, and every run takes a minute
         for m in done:
             self._use(phase)     # each time: the schema may have been created by the previous mission
             self.play_solution(m)
@@ -319,11 +424,65 @@ class Quest:
 
     def deliver(self, what):
         """New files arrive in the landing volume."""
-        if what != "february":
-            raise ValueError("Unknown delivery. Try quest.deliver('february').")
-        need(self._schema_exists(2), "Start phase 2 first: quest.start(2)")
-        self._put(2, "sales/sales_2026_02.csv", FEB_CSV)
-        print("A new file arrived: sales/sales_2026_02.csv")
+        deliveries = {"february": (2, "sales/sales_2026_02.csv", FEB_CSV),
+                      "day_2": (5, "orders/day_2.csv", _day_csv("day_2"))}
+        if what not in deliveries:
+            raise ValueError(f"Unknown delivery. Available: {', '.join(deliveries)}.")
+        phase, path, text = deliveries[what]
+        if not self._schema_exists(phase):
+            raise ValueError(f"Start phase {phase} first: quest.start({phase})")
+        self._put(phase, path, text)
+        print(f"A new file arrived: {path}")
+
+    # ---- pipelines (phase 5)
+    def _pipeline_id(self):
+        found = [p.pipeline_id for p in self.client.pipelines.list_pipelines(filter=f"name LIKE '{self.schema(5)}'")
+                 if p.name == self.schema(5)]
+        return found[0] if found else None
+
+    def pipeline(self, code):
+        """Save your SQL as the source of the phase 5 pipeline and run it."""
+        from databricks.sdk.service import pipelines
+        if not self._schema_exists(5):
+            raise ValueError("Start phase 5 first: quest.start(5)")
+        path = f"{self.folder(5)}/pipeline"
+        self.client.workspace.mkdirs(self.folder(5))
+        self._upload_notebook(path, "-- Databricks notebook source\n" + dedent(code).strip() + "\n", "SQL")
+        if self._pipeline_id() is None:
+            self.client.pipelines.create(
+                name=self.schema(5), catalog=self.catalog, schema=self.schema(5), serverless=True, continuous=False,
+                libraries=[pipelines.PipelineLibrary(notebook=pipelines.NotebookLibrary(path=path))])
+        return self.run_pipeline()
+
+    def run_pipeline(self, minutes=15):
+        """Run the phase 5 pipeline again, without changing its code."""
+        pipeline = self._pipeline_id()
+        if pipeline is None:
+            raise ValueError("There is no pipeline yet. Create it with quest.pipeline(...)")
+        update = self.client.pipelines.start_update(pipeline).update_id
+        print("Running the pipeline. This takes about a minute...")
+        deadline = time.time() + minutes * 60
+        while time.time() < deadline:
+            state = self.client.pipelines.get_update(pipeline, update).update.state.value
+            if state in ("COMPLETED", "FAILED", "CANCELED"):
+                break
+            time.sleep(5)
+        print(f"Pipeline: {state}")
+        if state != "COMPLETED":
+            events = self.client.pipelines.list_pipeline_events(pipeline, max_results=50)
+            errors = [e.message for _, e in zip(range(50), events)
+                      if e.level and e.level.value == "ERROR" and e.origin and e.origin.update_id == update]
+            print("\n".join(errors[:3]) or "Open the pipeline in Jobs & Pipelines to see the error.")
+        else:
+            print(f"See it in Jobs & Pipelines, under the name {self.schema(5)}.")
+        return state == "COMPLETED"
+
+    # ---- jobs (phase 6)
+    def _job(self):
+        found = list(self.client.jobs.list(name=JOB_NAME))
+        need(found, f"There is no job called `{JOB_NAME}`.")
+        need(len(found) == 1, f"There are {len(found)} jobs called `{JOB_NAME}`. Delete the extra ones in Jobs & Pipelines.")
+        return self.client.jobs.get(found[0].job_id)
 
     # ---- missions
     def _mission(self, mission):
@@ -365,17 +524,20 @@ class Quest:
         else:
             level = 3
         if level < 3:
-            print(f"HINT {level} of 3\n\n{m['hints'][level - 1]}")
+            print(f"HINT {level} of 3\n\n{self._fill(mission, m['hints'][level - 1])}")
         else:
             print(f"HINT 3 of 3: one possible solution\n\n{self.solution(mission)}\n\nWhy: {m['lesson']}")
 
     def solution(self, mission):
         mission, m = self._mission(mission)
+        return self._fill(mission, dedent(m["solution"]).strip())
+
+    def _fill(self, mission, text):
         phase = int(mission.split(".")[0])
-        text = dedent(m["solution"]).strip()
-        for token, value in (("<LANDING>", self.landing(phase)), ("<CATALOG>", self.catalog),
-                             ("<SCHEMA>", self.schema(phase))):
-            text = text.replace(token, value)
+        for token, value in (("<LANDING>", self.landing), ("<CATALOG>", lambda _: self.catalog),
+                             ("<SCHEMA>", self.schema), ("<FOLDER>", self.folder)):
+            if token in text:
+                text = text.replace(token, value(phase))
         return text
 
     def play_solution(self, mission):
@@ -416,6 +578,9 @@ class Quest:
             quest.check("1.1")      check a mission
             quest.hint("1.1")       next hint; the third is the solution
             quest.progress()        stars and rank
+            quest.deliver("...")    receive a new file (phases 2 and 5)
+            quest.pipeline("...")   save and run your pipeline (phase 5)
+            quest.run_pipeline()    run it again
             quest.export_save()     get a save code
             quest.load_save("...")  restore a save code
             quest.rebuild(n)        reset the tables of a phase, keep progress
@@ -428,8 +593,12 @@ class Quest:
         names = [GAME_SCHEMA] + [self.schema(p) for p in PHASES]
         if not confirm:
             print("This permanently deletes these schemas and everything in them, including your save:\n  "
-                  + "\n  ".join(names) + "\n\nTo go ahead, run quest.uninstall(confirm=True)")
+                  + "\n  ".join(names) + "\n\nIt also deletes the pipeline, the job and the workspace folders of phases 5, 6 and 8."
+                  "\n\nTo go ahead, run quest.uninstall(confirm=True)")
             return
+        for phase, info in PHASES.items():
+            if "clear" in info and self._schema_exists(phase):
+                info["clear"](self)
         for name in names:
             self.sql(f"DROP SCHEMA IF EXISTS `{self.catalog}`.`{name}` CASCADE")
         print("Game removed. To install it again, start a new session first.")
@@ -495,6 +664,54 @@ def setup_7(q):
     _give(q, 7, "orders", "order_id INT, region STRING, amount DOUBLE",
           [(i, STORES[i % 4][2], 10.0 * i) for i in range(1, 21)])
     q.sql(f"GRANT MODIFY ON TABLE {q.full(7, 'customers')} TO `account users`")
+
+
+def setup_5(q):
+    _schema(q, 5)
+    q.sql(f"CREATE VOLUME IF NOT EXISTS {q.full(5, 'landing')}")
+    _give(q, 5, "stores", "store_id INT, city STRING, region STRING", STORES)
+    q._put(5, "orders/day_1.csv", _day_csv("day_1"))
+
+
+def clear_5(q):
+    pipeline = q._pipeline_id()
+    if pipeline:
+        q.client.pipelines.delete(pipeline)
+    _delete_folder(q, 5)
+
+
+def setup_6(q):
+    _schema(q, 6)
+    _give(q, 6, "sales", "order_id INT, amount DOUBLE", [(i, 10.0 * i) for i in range(1, 11)])
+    q.client.workspace.mkdirs(q.folder(6))
+    schema = f"{q.catalog}.{q.schema(6)}"
+    q._upload_notebook(f"{q.folder(6)}/load_sales", LOAD_TASK.format(schema=schema), "PYTHON")
+    q._upload_notebook(f"{q.folder(6)}/build_report", REPORT_TASK.format(schema=schema), "PYTHON")
+
+
+def clear_6(q):
+    for job in list(q.client.jobs.list(name=JOB_NAME)):
+        q.client.jobs.delete(job_id=job.job_id)
+    _delete_folder(q, 6)
+
+
+def setup_8(q):
+    _schema(q, 8)
+    q.client.workspace.mkdirs(q.folder(8))
+    with open(f"{q.folder(8)}/nightly_report.py", "w") as f:
+        f.write("print('This is the nightly report')\n")
+
+
+def clear_8(q):
+    _delete_folder(q, 8)
+
+
+def _delete_folder(q, phase):
+    from databricks.sdk.errors import NotFound
+    try:
+        q.client.workspace.delete(q.folder(phase), recursive=True)
+    except NotFound:
+        pass
 
 
 # ---------------------------------------------------------------- checks
@@ -820,7 +1037,253 @@ def check_7_6(q):
     need("SELECT" not in _grants(q, "TABLE", q.full(7, "customers"), "TABLE"), "They should read the view, not the `customers` table.")
 
 
+def _made_by_pipeline(q, name, kind):
+    df = q._table(5, name)
+    rows = q.sql(f"DESCRIBE TABLE EXTENDED {q.full(5, name)}").collect()
+    found = next((r["data_type"] for r in rows if r["col_name"] == "Type"), "")
+    need(found == kind, f"`{name}` is a {found.lower().replace('_', ' ')}. It should be a {kind.lower().replace('_', ' ')} made by the pipeline.")
+    return df
+
+
+def _arrived(q):
+    return DAYS["day_1"] + (DAYS["day_2"] if os.path.exists(f"{q.landing(5)}/orders/day_2.csv") else [])
+
+
+def _day_2_pending(q, n, expected):
+    need(not (n == len(expected(DAYS["day_1"])) != len(expected(_arrived(q)))), "Day 2 arrived, but the pipeline has not run since. Run quest.run_pipeline().")
+
+
+def _good(rows):
+    return [r for r in rows if r[2] > 0]
+
+
+def check_5_1(q):
+    n = _made_by_pipeline(q, "bronze_orders", "STREAMING_TABLE").count()
+    _day_2_pending(q, n, list)
+    need(n == len(_arrived(q)), f"I expected {len(_arrived(q))} rows and found {n}.")
+
+
+def check_5_2(q):
+    df = _made_by_pipeline(q, "silver_orders", "MATERIALIZED_VIEW")
+    q._columns(df, "order_id", "store_id", "price", "quantity")
+    need(df.where("CAST(price AS DOUBLE) <= 0").count() == 0, "There are still prices of zero or less in `silver_orders`.")
+    n = df.count()
+    _day_2_pending(q, n, _good)
+    need(n == len(_good(_arrived(q))), f"I expected {len(_good(_arrived(q)))} rows and found {n}.")
+    events = q.sql(f"SELECT details FROM event_log('{q._pipeline_id()}') WHERE event_type = 'flow_progress'").collect()
+    rules = []
+    for e in events:
+        quality = (json.loads(e["details"]).get("flow_progress") or {}).get("data_quality") or {}
+        rules += [r for r in quality.get("expectations") or [] if "silver_orders" in r.get("dataset", "")]
+    need(rules, "The rows are right, but the pipeline has no quality rule. Use CONSTRAINT ... EXPECT instead of WHERE, so the dropped rows are counted.")
+
+
+def check_5_3(q):
+    df = _made_by_pipeline(q, "quarantine_orders", "MATERIALIZED_VIEW")
+    q._columns(df, "order_id")
+    bad = lambda rows: [r for r in rows if r[2] <= 0]
+    got = [int(r[0]) for r in df.select("order_id").collect()]
+    _day_2_pending(q, len(got), bad)
+    need(sorted(got) == sorted(r[0] for r in bad(_arrived(q))), f"I expected the {len(bad(_arrived(q)))} rejected orders and found {len(got)}.")
+
+
+def check_5_4(q):
+    df = _made_by_pipeline(q, "gold_revenue", "MATERIALIZED_VIEW")
+    q._columns(df, "region", "revenue")
+    region = {i: r for i, _, r in STORES}
+
+    def total(rows):
+        out = {}
+        for _, store, price, qty in _good(rows):
+            out[region[store]] = round(out.get(region[store], 0) + price * qty, 2)
+        return out
+    got = {r["region"]: round(float(r["revenue"]), 2) for r in df.collect()}
+    need(got != total(DAYS["day_1"]) or total(_arrived(q)) == got, "Day 2 arrived, but the pipeline has not run since. Run quest.run_pipeline().")
+    need(got == total(_arrived(q)), f"I expected {total(_arrived(q))} and found {got}.")
+
+
+def check_5_5(q):
+    need(len(_arrived(q)) > len(DAYS["day_1"]), "Day 2 has not arrived. Run quest.deliver('day_2') first.")
+    for check in (check_5_1, check_5_2, check_5_3, check_5_4):
+        check(q)
+
+
+def _tasks(q):
+    return {t.task_key: t for t in q._job().settings.tasks or []}
+
+
+def check_6_1(q):
+    tasks = _tasks(q)
+    need("load" in tasks, f"The job exists, but it has no task called `load`. Tasks: {', '.join(tasks) or 'none'}.")
+    task = tasks["load"].notebook_task
+    need(task and task.notebook_path.endswith(f"{q.schema(6)}/load_sales"), "The task `load` should run the notebook load_sales, in the phase folder.")
+
+
+def check_6_2(q):
+    check_6_1(q)
+    tasks = _tasks(q)
+    need("report" in tasks, "The job has no task called `report`.")
+    task = tasks["report"]
+    need(task.notebook_task and task.notebook_task.notebook_path.endswith(f"{q.schema(6)}/build_report"),
+         "The task `report` should run the notebook build_report.")
+    need("load" in {d.task_key for d in task.depends_on or []}, "Both tasks exist, but `report` does not wait for `load`.")
+
+
+def _runs(q):
+    return list(q.client.jobs.list_runs(job_id=q._job().job_id))
+
+
+def check_6_3(q):
+    need(_runs(q), "The job has never run. Start it first.")
+    df = q._table(6, "incident")
+    q._columns(df, "task")
+    rows = [r["task"] for r in df.select("task").collect()]
+    need(len(rows) == 1, f"I expected one row and found {len(rows)}.")
+    need(rows == ["load"], f"`{rows[0]}` is not where it started. Look for the task that FAILED, not the ones that were only blocked by it.")
+
+
+def check_6_4(q):
+    runs = [q.client.jobs.get_run(r.run_id, include_history=True) for r in _runs(q)[:10]]
+    need(runs, "The job has never run.")
+    repaired = [r for r in runs if any(h.type and h.type.value == "REPAIR" for h in r.repair_history or [])]
+    good = lambda r: r.state and r.state.result_state and r.state.result_state.value == "SUCCESS"
+    need(repaired or not any(good(r) for r in runs), "It works now, but you started a new run. Repair the one that failed instead.")
+    need(repaired, "No run was repaired yet.")
+    need(any(good(r) for r in repaired), "The repair has not finished, or it failed again. What table is missing?")
+    q._table(6, "nightly_report")
+
+
+def check_6_5(q):
+    load = _tasks(q).get("load")
+    need(load and (load.max_retries or 0) >= 1, "The task `load` does not retry yet.")
+    need(load.max_retries <= 5, f"{load.max_retries} retries is too many: a real error would repeat all night. Use 5 or fewer.")
+    check_6_2(q)
+
+
+def check_6_6(q):
+    schedule = q._job().settings.schedule
+    need(schedule, "The job has no schedule.")
+    cron = schedule.quartz_cron_expression.split()
+    need(len(cron) >= 6 and cron[1:3] in (["0", "2"], ["00", "02"]) and cron[3] in ("*", "?") and cron[4] == "*" and cron[5] in ("*", "?"),
+         f"`{schedule.quartz_cron_expression}` is not every day at 2:00.")
+    need(schedule.pause_status and schedule.pause_status.value == "PAUSED",
+         "Right time. Now pause the schedule, so the game does not use your free quota every night.")
+
+
+def check_8_1(q):
+    ok, output = run_pytest({"discounts.py": q._read(8, "discounts.py"), "test_hidden.py": HIDDEN_TESTS})
+    failed = re.findall(r"^(?:FAILED|ERROR) \S*?(?:::(\w+))?(?:\[.*?\])?(?: |$)", output, re.M)
+    about = {"test_normal": "10% off 100 should be 90", "test_limits": "0% and 100% should work",
+             "test_rounding": "15% off 9.99 should be 8.49", "test_invalid": "a percent below 0 or above 100 should raise ValueError"}
+    reasons = [about[f] for f in dict.fromkeys(failed) if f in about]
+    need(ok, "Not yet: " + ("; ".join(reasons) if reasons else "I could not import final_price from discounts.py. Check for typing errors") + ".")
+
+
+def check_8_2(q):
+    tests = q._read(8, "test_discounts.py")
+    ok, output = run_pytest({"discounts.py": GOOD_DISCOUNT, "test_discounts.py": tests})
+    need(ok, "Your tests fail even with a correct final_price:\n\n" + output[-600:])
+    passed = re.search(r"(\d+) passed", output)
+    need(passed and int(passed[1]) >= 3, "I expected at least 3 tests.")
+    for bug, code in BROKEN_DISCOUNTS.items():
+        survived, _ = run_pytest({"discounts.py": code, "test_discounts.py": tests})
+        need(not survived, f"I broke final_price on purpose ({bug}) and your tests did not notice.")
+
+
+def _bundle(q):
+    import yaml
+    text = q._read(8, "databricks.yml")
+    try:
+        config = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        raise NotYet(f"databricks.yml is not valid YAML: {e}")
+    need(isinstance(config, dict), "databricks.yml is empty.")
+    return config
+
+
+def _dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def check_8_3(q):
+    config = _bundle(q)
+    need(_dict(config.get("bundle")).get("name"), "The bundle has no name (bundle > name).")
+    targets = _dict(config.get("targets"))
+    need({"dev", "prod"} <= set(targets), f"I expected the targets dev and prod. I found: {', '.join(map(str, targets)) or 'none'}.")
+    dev, prod = _dict(targets["dev"]), _dict(targets["prod"])
+    need(dev.get("mode") == "development", "`dev` should use mode: development.")
+    need(prod.get("mode") == "production", "`prod` should use mode: production.")
+    need(dev.get("default") is True and not prod.get("default"), "`dev` should be the default target, so nobody deploys to production by accident.")
+
+
+def check_8_4(q):
+    config = _bundle(q)
+    jobs = _dict(_dict(config.get("resources")).get("jobs"))
+    need(jobs, "There is no job in the bundle (resources > jobs).")
+    paths = []
+    for job in jobs.values():
+        for task in _dict(job).get("tasks") or []:
+            need(_dict(task).get("task_key"), "Every task needs a task_key.")
+            paths.append(str(_dict(task.get("spark_python_task")).get("python_file", "")))
+    need(any(paths), "No task runs a Python file (spark_python_task > python_file).")
+    need(not any(p.startswith("/") for p in paths), "Use a relative path, like ./nightly_report.py. An absolute path only works on your machine.")
+    need(any(os.path.normpath(p) == "nightly_report.py" for p in paths), "The job should run ./nightly_report.py.")
+    check_8_3(q)
+
+
 # ---------------------------------------------------------------- missions
+BRONZE = """CREATE OR REFRESH STREAMING TABLE bronze_orders AS
+SELECT * FROM STREAM read_files('<LANDING>/orders', format => 'csv', header => true);
+"""
+SILVER = """
+CREATE OR REFRESH MATERIALIZED VIEW silver_orders (
+  CONSTRAINT valid_price EXPECT (price > 0) ON VIOLATION DROP ROW
+) AS SELECT order_id, store_id, price, quantity FROM bronze_orders;
+"""
+QUARANTINE = """
+CREATE OR REFRESH MATERIALIZED VIEW quarantine_orders AS
+SELECT * FROM bronze_orders WHERE NOT (price > 0);
+"""
+GOLD = """
+CREATE OR REFRESH MATERIALIZED VIEW gold_revenue AS
+SELECT s.region, sum(o.price * o.quantity) AS revenue
+FROM silver_orders o JOIN stores s ON o.store_id = s.store_id
+GROUP BY s.region;
+"""
+
+
+def _pipeline_solution(*parts):
+    return 'quest.pipeline("""\n' + "".join(parts) + '""")'
+
+
+SDK = """from databricks.sdk import WorkspaceClient
+from databricks.sdk.service import jobs
+
+w = WorkspaceClient()
+"""
+TASKS = """load = jobs.Task(task_key="load", {retry}notebook_task=jobs.NotebookTask(notebook_path="<FOLDER>/load_sales"))
+report = jobs.Task(task_key="report", depends_on=[jobs.TaskDependency(task_key="load")],
+                   notebook_task=jobs.NotebookTask(notebook_path="<FOLDER>/build_report"))
+"""
+FIND_JOB = 'job_id = next(iter(w.jobs.list(name="horizon_quest_nightly"))).job_id\n'
+WAIT = """while True:
+    run = w.jobs.get_run(run_id)
+    if run.state.life_cycle_state.value in ("TERMINATED", "INTERNAL_ERROR"):
+        break
+    time.sleep(5)
+"""
+BUNDLE = """bundle:
+  name: horizon_quest
+
+targets:
+  dev:
+    mode: development
+    default: true
+  prod:
+    mode: production
+"""
+
+
 def M(title, check, hints, solution, lesson):
     return dict(title=title, check=check, hints=hints, solution=solution, lesson=lesson)
 
@@ -1183,6 +1646,117 @@ MISSIONS = {
         GRANT SELECT ON VIEW customers_by_region TO `account users`
         """,
         "People can read a view without having access to the tables behind it."),
+
+    "5.1": M("The first belt", check_5_1,
+        ["A pipeline is a list of tables and the queries that fill them. Pass it as text to quest.pipeline(...).",
+         "CREATE OR REFRESH STREAMING TABLE bronze_orders AS SELECT * FROM STREAM read_files('path', format => 'csv', header => true)"],
+        _pipeline_solution(BRONZE),
+        "You said what the table should contain. The pipeline decides how to keep it up to date."),
+    "5.2": M("Quality gate", check_5_2,
+        ["A WHERE would hide the problem. A rule in the table definition counts what it drops.",
+         "CREATE OR REFRESH MATERIALIZED VIEW silver_orders (CONSTRAINT some_name EXPECT (condition) ON VIOLATION DROP ROW) AS SELECT ..."],
+        _pipeline_solution(BRONZE, SILVER),
+        "These rules are called expectations. Open the pipeline page and click the table to see how many rows were dropped."),
+    "5.3": M("The reject box", check_5_3,
+        ["Write one more materialized view, reading from bronze_orders.",
+         "It is the same rule, turned around: WHERE NOT (price > 0)"],
+        _pipeline_solution(BRONZE, SILVER, QUARANTINE),
+        "This is a quarantine table. Somebody can look at the bad rows, fix them at the source and send them again."),
+    "5.4": M("End of the line", check_5_4,
+        ["The table `stores` tells you the region of each store. It is a normal table, and the pipeline can read it.",
+         "Join silver_orders with stores, group by region, and sum price * quantity AS revenue."],
+        _pipeline_solution(BRONZE, SILVER, QUARANTINE, GOLD),
+        "You never said which table comes first. The pipeline worked it out from the queries."),
+    "5.5": M("Day two", check_5_5,
+        ["Run quest.deliver('day_2'). What do you have to change in the pipeline?",
+         "Nothing. Just run it again: quest.run_pipeline()"],
+        'quest.deliver("day_2")\n' + _pipeline_solution(BRONZE, SILVER, QUARANTINE, GOLD),
+        "Bronze read only the new file, and everything after it was brought up to date. That is why nobody does this by hand."),
+
+    "6.1": M("The night shift", check_6_1,
+        ["You can use the screen (Jobs & Pipelines > Create > Job) or Python. The game accepts both.",
+         "w.jobs.create(name='horizon_quest_nightly', tasks=[jobs.Task(task_key='load', notebook_task=jobs.NotebookTask(notebook_path='...'))])"],
+        SDK + TASKS.format(retry="").split("report =")[0] + 'w.jobs.create(name="horizon_quest_nightly", tasks=[load])\n',
+        "A job is a list of tasks plus the rules for running them."),
+    "6.2": M("One after the other", check_6_2,
+        ["Change the job you have. Do not create a second one.",
+         "In Python: depends_on=[jobs.TaskDependency(task_key='load')] in the new task, and w.jobs.update(job_id=..., new_settings=jobs.JobSettings(tasks=[...]))"],
+        SDK + TASKS.format(retry="") + FIND_JOB + "w.jobs.update(job_id=job_id, new_settings=jobs.JobSettings(tasks=[load, report]))\n",
+        "Without the dependency, both would start together, and the report would use yesterday's data."),
+    "6.3": M("It broke", check_6_3,
+        ["Run it: w.jobs.run_now(job_id=...), or the Run now button. Then look at the state of each task.",
+         "One task FAILED. The other is UPSTREAM_FAILED: it never started, because it was waiting. Write the name of the first one in `incident`."],
+        "import time\n" + SDK + FIND_JOB + "run_id = w.jobs.run_now(job_id=job_id).run_id\n" + WAIT +
+        'failed = [t.task_key for t in run.tasks if t.state.result_state.value == "FAILED"]\n'
+        'spark.sql(f"CREATE OR REPLACE TABLE incident AS SELECT \'{failed[0]}\' AS task")\n',
+        "Start with the first task that failed. The others are usually just victims."),
+    "6.4": M("Repair, do not repeat", check_6_4,
+        ["Read the error of the task `load`: which table is missing? Create it with one column, `rate`, and one row. Any rate will do.",
+         "Then repair the same run: the Repair run button, or w.jobs.repair_run(run_id=..., rerun_all_failed_tasks=True)"],
+        "import time\n" + SDK + FIND_JOB + 'spark.sql("CREATE OR REPLACE TABLE exchange_rate AS SELECT 0.18 AS rate")\n'
+        "run_id = next(iter(w.jobs.list_runs(job_id=job_id))).run_id\n"
+        "w.jobs.repair_run(run_id=run_id, rerun_all_failed_tasks=True)\ntime.sleep(10)\n" + WAIT,
+        "A repair runs only what failed. When the first tasks take three hours, that matters."),
+    "6.5": M("Try again before you wake me", check_6_5,
+        ["Networks fail for a minute and come back. A task can try again by itself.",
+         "Set Retries on the task `load`. In Python: max_retries=2 in jobs.Task(...), then w.jobs.update again with both tasks."],
+        SDK + TASKS.format(retry="max_retries=2, ") + FIND_JOB + "w.jobs.update(job_id=job_id, new_settings=jobs.JobSettings(tasks=[load, report]))\n",
+        "Retries help with problems that go away. They do not fix a missing table."),
+    "6.6": M("Two in the morning", check_6_6,
+        ["Databricks uses Quartz cron, which starts with the seconds: second minute hour day month weekday",
+         "'0 0 2 * * ?' is every day at 2:00. Use jobs.CronSchedule(...) with pause_status=jobs.PauseStatus.PAUSED"],
+        SDK + FIND_JOB + 'schedule = jobs.CronSchedule(quartz_cron_expression="0 0 2 * * ?", timezone_id="America/Sao_Paulo",\n'
+        "                             pause_status=jobs.PauseStatus.PAUSED)\n"
+        "w.jobs.update(job_id=job_id, new_settings=jobs.JobSettings(schedule=schedule))\n",
+        "Always check the time zone. In UTC, two in the morning is eleven at night in Sao Paulo."),
+
+    "8.1": M("Out of the notebook", check_8_1,
+        ["Write the file with Python: with open('<FOLDER>/discounts.py', 'w') as f: f.write(...)",
+         "Check the percent first and raise ValueError if it is not between 0 and 100. Then return round(..., 2)."],
+        "code = \'\'\'\n" + GOOD_DISCOUNT + "\'\'\'\nwith open(\"<FOLDER>/discounts.py\", \"w\") as f:\n    f.write(code)\n",
+        "Code in a file can be reviewed, tested and reused. Code in a notebook cell mostly gets copied."),
+    "8.2": M("Prove it", check_8_2,
+        ["Each test is a function whose name starts with test_, with an assert inside. Import final_price from discounts.",
+         "Test a normal discount, a result that needs rounding (15% of 9.99), and an invalid percent with pytest.raises(ValueError)."],
+        "code = \'\'\'\n" + """import pytest
+from discounts import final_price
+
+def test_normal_discount():
+    assert final_price(100, 10) == 90
+
+def test_rounds_to_cents():
+    assert final_price(9.99, 15) == 8.49
+
+def test_rejects_impossible_discount():
+    with pytest.raises(ValueError):
+        final_price(100, 150)
+""" + "\'\'\'\nwith open(\"<FOLDER>/test_discounts.py\", \"w\") as f:\n    f.write(code)\n",
+        "A test that never fails proves nothing. The game broke your function three times to see if your tests would notice."),
+    "8.3": M("Two worlds", check_8_3,
+        ["The file has two parts: bundle, with a name, and targets, with dev and prod.",
+         "Each target has a mode: development or production. Add default: true to dev."],
+        "code = \'\'\'\n" + BUNDLE + "\'\'\'\nwith open(\"<FOLDER>/databricks.yml\", \"w\") as f:\n    f.write(code)\n",
+        "In development mode, Databricks puts your name on everything you deploy and pauses the schedules, so you cannot hurt production."),
+    "8.4": M("The job as code", check_8_4,
+        ["Keep what you have and add resources > jobs > (a name of your choice) > tasks.",
+         "Each task needs a task_key and, here, spark_python_task > python_file: ./nightly_report.py. On serverless it also needs environment_key: default, "
+         "and the job needs environments with that key."],
+        "code = \'\'\'\n" + BUNDLE + """
+resources:
+  jobs:
+    nightly:
+      name: horizon_quest_bundle_nightly
+      tasks:
+        - task_key: report
+          environment_key: default
+          spark_python_task:
+            python_file: ./nightly_report.py
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "2"
+""" + "\'\'\'\nwith open(\"<FOLDER>/databricks.yml\", \"w\") as f:\n    f.write(code)\n",
+        "Now the job lives in Git next to the code. Changing it means a pull request, not a click nobody remembers."),
 }
 
 PHASES = {
@@ -1191,7 +1765,10 @@ PHASES = {
     2: {"title": "Ingestion", "setup": setup_2},
     3: {"title": "Transformation", "setup": setup_3},
     4: {"title": "Time machine", "setup": setup_4},
+    5: {"title": "Assembly line", "setup": setup_5, "clear": clear_5},
+    6: {"title": "Autopilot", "setup": setup_6, "clear": clear_6},
     7: {"title": "The vault", "setup": setup_7},
+    8: {"title": "Delivery", "setup": setup_8, "clear": clear_8},
 }
 for _n, _info in PHASES.items():
     _info["missions"] = [m for m in MISSIONS if m.startswith(f"{_n}.")]

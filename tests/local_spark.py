@@ -61,6 +61,7 @@ class LocalSpark:
         self.dropped = set()
         self.versions = {}      # table -> [(schema, rows)], one per write
         self.grants, self.tags = set(), set()
+        self.kinds, self.events = {}, []     # tables made by a pipeline, and its event log
         self.masks, self.filters, self.functions, self.props, self.clustered = {}, {}, {}, {}, {}
 
     def _forget(self, key):
@@ -97,6 +98,10 @@ class LocalSpark:
     def databricks_only(self, q):
         """Commands plain Spark does not have. Returns NotImplemented when q is not one of them."""
         make = self.spark.createDataFrame
+        if "event_log(" in q:
+            return make([(e,) for e in self.events], "details string")
+        if (m := re.match(rf"DESCRIBE TABLE EXTENDED {NAME}", q)) and self._key(m[1])[1] in self.kinds:
+            return make([("Type", self.kinds[self._key(m[1])[1]])], "col_name string, data_type string")
         if m := re.match(rf"SHOW GRANTS ON (?:TABLE|SCHEMA) {NAME}", q):
             rows = [(who, what, kind) for key, what, who, kind in self.grants if key == self._key(m[1])]
             return make(rows, "Principal string, ActionType string, ObjectType string")
@@ -215,7 +220,7 @@ class LocalSpark:
                 df = reader.schema(s[1] + ", _bad STRING").option("columnNameOfCorruptRecord", "_bad").csv(m[1])
                 df = df.withColumnRenamed("_bad", "_rescued_data")
             else:
-                df = reader.csv(m[1]).select("*", F.col("_metadata"))
+                df = reader.option("inferSchema", True).csv(m[1]).select("*", F.col("_metadata"))
                 q = q.replace("SELECT *", "SELECT * EXCEPT (_metadata)")
             df.createOrReplaceTempView("read_files_result")
             q = re.sub(r"read_files\(.*\)\s*$", "read_files_result", q, flags=re.S)

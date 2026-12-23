@@ -9,7 +9,9 @@ from pyspark.sql import SparkSession
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "engine"), str(ROOT / "tests")]
+import databricks.sdk
 import quest as engine
+from fake_client import FakeClient
 from local_spark import LocalSpark
 
 
@@ -24,8 +26,11 @@ def spark(tmp_path_factory):
 
 
 @pytest.fixture
-def quest(spark):
+def quest(spark, tmp_path, monkeypatch):
     local = LocalSpark(spark)
+    client = FakeClient(local, tmp_path)
+    monkeypatch.setattr(databricks.sdk, "WorkspaceClient", lambda: client)
+    monkeypatch.setattr(engine.time, "sleep", lambda seconds: None)
     shutil.rmtree("/Volumes/spark_catalog", ignore_errors=True)
     for name in ("south_stores", "stores"):
         kind = "VIEW" if name == "south_stores" else "TABLE"
@@ -33,7 +38,9 @@ def quest(spark):
     for s in ["horizon_quest"] + [f"horizon_quest_p{p}" for p in engine.PHASES]:
         local.sql(f"DROP SCHEMA IF EXISTS `spark_catalog`.`{s}` CASCADE")
     local.dropped.clear()
-    return engine.Quest(local)
+    game = engine.Quest(local)
+    game.users_root = str(tmp_path)
+    return game
 
 
 def solve(quest, *missions):
@@ -128,6 +135,42 @@ def test_time_machine_traps(quest):
     assert not quest.check("4.3")                        # right numbers, but no RESTORE
     quest.rebuild(4)
     solve(quest, "4.3")
+
+
+def test_pipeline_traps(quest, capsys):
+    quest.start(5)
+    assert not quest.pipeline("CREATE OR REFRESH MATERIALIZED VIEW x AS SELECT * FROM missing_table")
+    assert "missing_table" in capsys.readouterr().out                       # the player sees the real error
+    where = "CREATE OR REFRESH MATERIALIZED VIEW silver_orders AS SELECT * FROM bronze_orders WHERE price > 0;"
+    quest.pipeline(quest._fill("5.1", engine.BRONZE + where))
+    assert quest.check("5.1") and not quest.check("5.2")                    # WHERE is not a quality rule
+    solve(quest, "5.2", "5.3", "5.4")
+    quest.deliver("day_2")
+    assert not any(quest.check(m) for m in ("5.1", "5.4", "5.5"))
+    assert "quest.run_pipeline()" in capsys.readouterr().out
+    assert quest.run_pipeline() and quest.check("5.5")
+
+
+def test_job_traps(quest):
+    quest.start(6)
+    solve(quest, "6.1", "6.2", "6.3")
+    quest.spark.sql("CREATE OR REPLACE TABLE incident AS SELECT 'report' AS task")
+    assert not quest.check("6.3")                                           # the victim, not the cause
+    quest.spark.sql("CREATE TABLE exchange_rate AS SELECT 0.2 AS rate")
+    quest.client.jobs.run_now(job_id=quest._job().job_id)
+    assert not quest.check("6.4")                                           # a new run is not a repair
+
+
+def test_weak_tests_are_caught(quest):
+    quest.start(8)
+    solve(quest, "8.1")
+    weak = "from discounts import final_price\n" + "".join(f"def test_{i}():\n    assert final_price(100, 10) == 90\n" for i in range(3))
+    with open(f"{quest.folder(8)}/test_discounts.py", "w") as f:
+        f.write(weak)
+    assert not quest.check("8.2")
+    with open(f"{quest.folder(8)}/databricks.yml", "w") as f:
+        f.write("bundle: [not, a, mapping]")
+    assert not quest.check("8.3") and not quest.check("8.4")
 
 
 def test_hints_cost_stars_and_do_not_drop_after_solving(quest, capsys):

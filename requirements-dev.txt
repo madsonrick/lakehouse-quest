@@ -1,2 +1,4 @@
 pyspark==4.3.0
 pytest
+pyyaml
+databricks-sdk
