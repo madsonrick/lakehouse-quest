@@ -151,6 +151,16 @@ def test_pipeline_traps(quest, capsys):
     assert quest.run_pipeline() and quest.check("5.5")
 
 
+def test_tables_left_by_a_deleted_pipeline(quest):
+    quest.start(5)
+    solve(quest, "5.1", "5.2", "5.3", "5.4", "5.5")
+    quest.client.delete_pipeline(quest._pipeline_id())       # deleted by hand on the screen: the tables stay
+    assert quest.spark.kinds
+    quest.restart(5)
+    assert not quest.spark.kinds
+    solve(quest, "5.1")
+
+
 def test_uninstall_removes_everything(quest):
     for phase in (5, 6, 8):
         quest.start(phase)

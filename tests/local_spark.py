@@ -6,7 +6,8 @@ behave this way on Databricks: tests/autoplay.ipynb does that on a real workspac
 Some behaviours seen on a real workspace are reproduced on purpose:
 - dropping the current schema sends the session back to `default`
 - a volume dropped and created again under the same name cannot be read by Spark in that session
-- the event log of a new pipeline is incomplete at first
+- deleting a pipeline leaves its tables behind, unless cascade is requested, and another
+  pipeline cannot take them over (see fake_client.py)
 """
 import os
 import re
@@ -62,7 +63,6 @@ class LocalSpark:
         self.dropped = set()
         self.versions = {}      # table -> [(schema, rows)], one per write
         self.grants, self.tags = set(), set()
-        self.log_delay = 0
         self.kinds, self.events = {}, []     # tables made by a pipeline, and its event log
         self.masks, self.filters, self.functions, self.props, self.clustered = {}, {}, {}, {}, {}
 
@@ -100,10 +100,16 @@ class LocalSpark:
     def databricks_only(self, q):
         """Commands plain Spark does not have. Returns NotImplemented when q is not one of them."""
         make = self.spark.createDataFrame
+        if m := re.match(rf"DROP MATERIALIZED VIEW IF EXISTS {NAME}", q):
+            if self.kinds.get(self._key(m[1])[1]) != "MATERIALIZED_VIEW":
+                raise RuntimeError(f"{m[1]} is not a materialized view")
+            self.kinds.pop(self._key(m[1])[1])
+            return self.sql(f"DROP TABLE IF EXISTS {m[1]}")
+        if (m := re.match(rf"DROP TABLE IF EXISTS {NAME}", q)) and self._key(m[1])[0] == "horizon_quest_p5":
+            if self.kinds.get(self._key(m[1])[1]) == "MATERIALIZED_VIEW":
+                raise RuntimeError(f"{m[1]} is a materialized view, use DROP MATERIALIZED VIEW")
+            self.kinds.pop(self._key(m[1])[1], None)
         if "event_log(" in q:
-            if self.log_delay > 0:              # the log of a new pipeline takes a moment to show everything
-                self.log_delay -= 1
-                return make([], "details string")
             return make([(e,) for e in self.events], "details string")
         if (m := re.match(rf"DESCRIBE TABLE EXTENDED {NAME}", q)) and self._key(m[1])[1] in self.kinds:
             return make([("Type", self.kinds[self._key(m[1])[1]])], "col_name string, data_type string")

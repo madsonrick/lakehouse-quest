@@ -499,10 +499,10 @@ try:
             t = time.time()
             try:
                 before, _ = silent(quest.check, m)
-                silent(quest.play_solution, m)
+                _, played = silent(quest.play_solution, m)
                 after, message = silent(quest.check, m)
                 ok = after and not before
-                report[m] = "PASS" if ok else f"FAIL before={before} after={after}: {message}"
+                report[m] = "PASS" if ok else f"FAIL before={before} after={after}: {message} | While solving: {played}"
             except Exception as e:
                 report[m] = f"ERROR {type(e).__name__}: {str(e)[:300]}"
             print(m, report[m], f"({time.time() - t:.0f}s)")

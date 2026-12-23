@@ -384,7 +384,8 @@ class Quest:
             return
         views = {r["viewName"] for r in self.sql(f"SHOW VIEWS IN {where}").collect() if not r["isTemporary"]}
         tables = {r["tableName"] for r in self.sql(f"SHOW TABLES IN {where}").collect() if not r["isTemporary"]}
-        if phase == 5:      # deleting the pipeline removes its tables, but not always at once
+        if phase == 5:
+            self._drop_pipeline_tables((views | tables) - {"stores"})
             views, tables = set(), tables & {"stores"}
         for name in views:
             self.sql(f"DROP VIEW IF EXISTS {self.full(phase, name)}")
@@ -394,6 +395,24 @@ class Quest:
             for item in os.listdir(self.landing(phase)):
                 path = f"{self.landing(phase)}/{item}"
                 shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
+
+    def _drop_pipeline_tables(self, names):
+        """Remove streaming tables and materialized views left behind by a deleted pipeline.
+
+        A new pipeline cannot take over tables that belonged to another one.
+        """
+        for name in sorted(names):
+            errors = []
+            for kind in ("MATERIALIZED VIEW", "TABLE", "VIEW"):
+                if not self.spark.catalog.tableExists(f"{self.catalog}.{self.schema(5)}.{name}"):
+                    break
+                try:
+                    self.sql(f"DROP {kind} IF EXISTS {self.full(5, name)}")
+                except Exception as e:          # each kind of table only accepts its own DROP
+                    errors.append(str(e).splitlines()[0])
+            else:
+                if self.spark.catalog.tableExists(f"{self.catalog}.{self.schema(5)}.{name}"):
+                    raise RuntimeError(f"I could not remove {name} from the previous game: {errors}")
 
     def _known(self, phase):
         if phase not in PHASES:
@@ -451,6 +470,7 @@ class Quest:
         if self._pipeline_id() is None:
             self.client.pipelines.create(
                 name=self.schema(5), catalog=self.catalog, schema=self.schema(5), serverless=True, continuous=False,
+                development=True,       # no automatic retries: the player sees the error at once
                 libraries=[pipelines.PipelineLibrary(notebook=pipelines.NotebookLibrary(path=path))])
         return self.run_pipeline()
 
@@ -459,7 +479,12 @@ class Quest:
         pipeline = self._pipeline_id()
         if pipeline is None:
             raise ValueError("There is no pipeline yet. Create it with quest.pipeline(...)")
-        update = self.client.pipelines.start_update(pipeline).update_id
+        from databricks.sdk.errors import ResourceConflict
+        try:
+            update = self.client.pipelines.start_update(pipeline).update_id
+        except ResourceConflict:
+            print("The pipeline is still busy with another run. Wait a minute and try again.")
+            return False
         print("Running the pipeline. This takes about a minute...")
         deadline = time.time() + minutes * 60
         while time.time() < deadline:
@@ -679,7 +704,8 @@ def setup_5(q):
 def clear_5(q):
     pipeline = q._pipeline_id()
     if pipeline:
-        q.client.pipelines.delete(pipeline)
+        # Without cascade, the tables stay. The raw call also works with older versions of the SDK.
+        q.client.api_client.do("DELETE", f"/api/2.0/pipelines/{pipeline}", query={"cascade": "true"})
     _delete_folder(q, 5)
 
 
@@ -1091,13 +1117,7 @@ def check_5_2(q):
     n = df.count()
     _day_2_pending(q, n, _good)
     need(n == len(_good(_arrived(q))), f"I expected {len(_good(_arrived(q)))} rows and found {n}.")
-    for attempt in range(12):       # the event log of a new pipeline can take a moment to fill in
-        rules = _expectations(q, "silver_orders")
-        if rules:
-            break
-        if attempt == 0:
-            print("Looking for the rule in the pipeline log. This can take up to a minute...")
-        time.sleep(5)
+    rules = _expectations(q, "silver_orders")
     need(rules, "The rows are right, but the pipeline has no quality rule. Use CONSTRAINT ... EXPECT instead of WHERE, so the dropped rows are counted.")
 
 
