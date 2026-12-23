@@ -168,7 +168,7 @@ def test_uninstall_removes_everything(quest):
     client = quest.client
     quest.uninstall(confirm=True)
     assert not client.pipes and not client.job_list
-    assert not any(os.path.exists(quest.folder(p)) for p in (5, 6, 8))
+    assert not client.folders and not os.path.exists(quest.folder(8))
     assert not any(quest._schema_exists(p) for p in engine.PHASES)
 
 

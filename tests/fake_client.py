@@ -6,7 +6,6 @@ import base64
 import json
 import os
 import re
-import shutil
 from types import SimpleNamespace as Obj
 
 from databricks.sdk.errors import NotFound, ResourceConflict
@@ -20,10 +19,12 @@ def enum(value):
 class FakeClient:
     def __init__(self, local, root):
         self.local, self.root, self.ids = local, root, iter(range(1, 10_000))
+        # Folders made through the API may stay invisible to open() for a while, so here they always are.
+        self.folders = set()
         self.owners = {}
         self.notebooks, self.pipes, self.job_list, self.run_list = {}, {}, {}, {}
         self.current_user = Obj(me=lambda: Obj(user_name="ana@example.com"))
-        self.workspace = Obj(mkdirs=lambda p: os.makedirs(p, exist_ok=True), import_=self.upload, delete=self.delete_folder)
+        self.workspace = Obj(mkdirs=self.folders.add, import_=self.upload, delete=self.delete_folder)
         self.pipelines = Obj(list_pipelines=lambda filter: list(self.pipes.values()), create=self.create_pipeline,
                              delete=self.delete_pipeline, start_update=self.start_update,
                              get_update=lambda p, u: Obj(update=Obj(state=enum(self.pipes[p].state))),
@@ -39,12 +40,12 @@ class FakeClient:
         self.notebooks[path] = base64.b64decode(content).decode()
 
     def delete_folder(self, path, recursive):
-        if not os.path.isdir(path):
-            raise NotFound(path)
-        # Files written with open() reach the workspace a little later, and fail if their folder is gone.
-        if os.listdir(path):
+        # Files written with open() arrive a little later, and fail if their folder is gone.
+        if os.path.isdir(path) and os.listdir(path):
             raise RuntimeError(f"AsyncFlushFailedException: The parent folder ({path}) does not exist")
-        shutil.rmtree(path)
+        if path not in self.folders:
+            raise NotFound(path)
+        self.folders.remove(path)
 
     # ---- pipelines
     def create_pipeline(self, name, libraries, development=False, **_):

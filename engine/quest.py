@@ -624,9 +624,8 @@ class Quest:
         for phase, info in PHASES.items():
             if "clear" in info and self._schema_exists(phase):
                 info["clear"](self)
-        if self._schema_exists(8):
-            time.sleep(10)          # let the last file changes reach the workspace first
-            _delete_folder(self, 8)
+        if self._schema_exists(8) and os.path.isdir(self.folder(8)):
+            os.rmdir(self.folder(8))
         for name in names:
             self.sql(f"DROP SCHEMA IF EXISTS `{self.catalog}`.`{name}` CASCADE")
         print("Game removed. To install it again, start a new session first.")
@@ -726,9 +725,18 @@ def clear_6(q):
 
 def setup_8(q):
     _schema(q, 8)
-    q.client.workspace.mkdirs(q.folder(8))
-    with open(f"{q.folder(8)}/nightly_report.py", "w") as f:
-        f.write("print('This is the nightly report')\n")
+    # In this phase the player uses open(), so the game does too. A folder made through the API
+    # can stay invisible to open() for a while.
+    for attempt in range(10):
+        try:
+            os.makedirs(q.folder(8), exist_ok=True)
+            with open(f"{q.folder(8)}/nightly_report.py", "w") as f:
+                f.write("print('This is the nightly report')\n")
+            return
+        except OSError:
+            if attempt == 9:
+                raise
+            time.sleep(3)
 
 
 def clear_8(q):

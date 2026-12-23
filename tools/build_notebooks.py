@@ -494,7 +494,12 @@ try:
     quest.state = _engine.new_save()
     for phase in PHASES_TO_TEST:
         info = _engine.PHASES[phase]
-        silent(quest.restart, phase)
+        try:
+            silent(quest.restart, phase)
+        except Exception as e:
+            report[f"start_{phase}"] = f"ERROR {type(e).__name__}: {str(e)[:300]}"
+            print("start", phase, report[f"start_{phase}"])
+            continue
         for m in info["missions"]:
             t = time.time()
             try:
