@@ -88,11 +88,11 @@ You do not need to know window functions, `MERGE`, nested data or anything speci
 | 6. Autopilot | It has to run while you sleep | Jobs, dependencies, repairing failures | Playable |
 | 7. The vault | Not everyone should see everything | Permissions, column masks, row filters | Playable |
 | 8. Delivery | Your work goes to production | Tests and bundles | Playable |
-| 9. Second language | You inherit a team that only speaks Python | PySpark: cleaning, joins, unions, windows | In testing |
-| 10. Cold cases | Six problems that nobody solved | Skew, spill, broadcast, slow jobs, clusters that do not start | In testing |
-| 11. Crossroads | One job has to handle every kind of day | Parameters, conditions, loops, run if, triggers | In testing |
+| 9. Second language | You inherit a team that only speaks Python | PySpark: cleaning, joins, unions, windows | Playable |
+| 10. Cold cases | Six problems that nobody solved | Skew, spill, broadcast, slow jobs, clusters that do not start | Playable |
+| 11. Crossroads | One job has to handle every kind of day | Parameters, conditions, loops, run if, triggers | Playable |
 
-Phases 0 to 8 were tested from start to finish on Free Edition, except missions 1.7 and 2.7, which are new. *In testing* means that a phase works in the automatic tests, on local Spark, but has not been played on Databricks yet.
+All phases were tested from start to finish on Free Edition.
 
 This is an early version. If something breaks or a mission is confusing, please [open an issue](https://github.com/madsonrick/lakehouse-quest/issues).
 

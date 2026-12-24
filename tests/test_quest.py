@@ -72,6 +72,8 @@ def test_rebuild_and_restart_in_the_same_session(quest, phase):
     assert all(quest.check(m) for m in missions)
     quest.restart(phase)
     assert not any(quest.is_done(m) for m in missions)
+    if phase == 1:
+        quest.spark.dropped.clear()                      # the game asks for a new session here
     solve(quest, *missions)
     leaked = [t.name for t in quest.spark.spark.catalog.listTables("default") if not t.isTemporary]
     assert not leaked   # nothing leaks out of the game

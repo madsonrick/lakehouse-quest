@@ -26,7 +26,7 @@ class FakeClient:
         self.owners = {}
         self.notebooks, self.pipes, self.job_list, self.run_list = {}, {}, {}, {}
         self.current_user = Obj(me=lambda: Obj(user_name="ana@example.com"))
-        self.dbutils = Obj(fs=Obj(mkdirs=lambda p: os.makedirs(p, exist_ok=True), cp=shutil.copyfile, mv=shutil.move,
+        self.dbutils = Obj(fs=Obj(mkdirs=lambda p: os.makedirs(p, exist_ok=True), cp=self.copy, mv=shutil.move,
                                   ls=lambda p: [Obj(name=f.name, size=f.stat().st_size) for f in Path(p).iterdir()]))
         self.workspace = Obj(mkdirs=self.folders.add, import_=self.upload, delete=self.delete_folder)
         self.pipelines = Obj(list_pipelines=lambda filter: list(self.pipes.values()), create=self.create_pipeline,
@@ -39,6 +39,10 @@ class FakeClient:
                         delete=lambda job_id: self.job_list.pop(job_id), run_now=self.run_now,
                         list_runs=lambda job_id: [r for r in reversed(self.run_list.values()) if r.job_id == job_id],
                         get_run=lambda run_id, include_history=False: self.run_list[run_id], repair_run=self.repair)
+
+    def copy(self, first, second):
+        self.local.readable(first)          # like Spark, dbutils cannot read a volume that was dropped and created again
+        shutil.copyfile(first, second)
 
     def upload(self, path, content, **_):
         self.notebooks[path] = base64.b64decode(content).decode()

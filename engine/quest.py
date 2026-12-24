@@ -587,6 +587,7 @@ class Quest:
         where = f"`{self.catalog}`.`{self.schema(phase)}`"
         if phase == 1:
             self.sql(f"DROP SCHEMA IF EXISTS {where} CASCADE")
+            print("Note: if dbutils cannot find a file that is there (mission 1.7), start a new session and run the first cell again.\n")
             return
         views = {r["viewName"] for r in self.sql(f"SHOW VIEWS IN {where}").collect() if not r["isTemporary"]}
         tables = {r["tableName"] for r in self.sql(f"SHOW TABLES IN {where}").collect() if not r["isTemporary"]}
@@ -2156,7 +2157,13 @@ MISSIONS = {
         dbutils.fs.mkdirs("<LANDING>/backup")
         dbutils.fs.cp("<LANDING>/stores.csv", "<LANDING>/backup/stores.csv")
         """,
-        "In SQL, LIST '/Volumes/...' shows the files of a folder. To copy or move, use dbutils.fs."),
+        "In SQL, LIST '/Volumes/...' shows the files of a folder. To copy or move, use dbutils.fs.",
+        # after a rebuild, dbutils still remembers the volume that was dropped. Plain Python does not have this problem
+        replay="""
+        import os, shutil
+        os.makedirs("<LANDING>/backup", exist_ok=True)
+        shutil.copyfile("<LANDING>/stores.csv", "<LANDING>/backup/stores.csv")
+        """),
 
     "2.1": M("Load it all, even the mess", check_2_1,
         ["read_files('path', format => 'csv', header => true) can be queried like a table.",
