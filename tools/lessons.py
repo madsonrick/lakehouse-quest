@@ -1335,6 +1335,13 @@ databricks bundle deploy -t opening_night
 
 To remove what a target created, there is `databricks bundle destroy -t opening_night`. It asks before it does it. Read the question.
 """,
+    # ------------------------------------------------------------ 13. Black Friday: no lessons, only where to look
+    "13.1": "You have seen this kind of problem in missions 1.7, 2.1 and 2.3.",
+    "13.2": "You have seen this kind of problem in missions 2.1 and 2.3.",
+    "13.3": "You have seen this kind of problem in missions 4.1, 4.2 and 3.6.",
+    "13.4": "You have seen this kind of problem in missions 3.2, 3.3 and 3.4.",
+    "13.5": "You have seen this kind of problem in missions 6.2 and 6.5.",
+    "13.6": "You have seen this kind of problem in missions 7.2 and 7.6.",
 }
 
 # What the certification exam asks and the missions do not show. One heading per idea, always as a choice:

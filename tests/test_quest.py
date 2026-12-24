@@ -176,7 +176,7 @@ def test_tables_left_by_a_deleted_pipeline(quest):
 
 
 def test_uninstall_removes_everything(quest):
-    for phase in (5, 6, 8, 12):
+    for phase in (5, 6, 8, 12, 13):
         quest.start(phase)
     solve(quest, "5.1", "6.1", "8.1")
     client = quest.client
@@ -249,6 +249,30 @@ def test_cold_case_traps(quest):
     assert not quest.check("10.6")
     s.sql("CREATE OR REPLACE TABLE prescriptions AS SELECT case_id, 'magic' AS treatment FROM cases")
     assert not quest.check("10.6")
+
+
+def test_boss_traps(quest, capsys):
+    s = quest.spark
+    quest.start(13)
+    s.sql("CREATE OR REPLACE TABLE evidence AS SELECT source_file AS file_name, 2 AS times_loaded FROM bronze_sales GROUP BY source_file")
+    assert not quest.check("13.1")                                          # part 3 is not in the table
+    s.sql("CREATE OR REPLACE TABLE clean AS SELECT DISTINCT * FROM bronze_sales")
+    s.sql("CREATE OR REPLACE TABLE bronze_sales AS SELECT * FROM clean")
+    assert not quest.check("13.2") and "still missing" in capsys.readouterr().out
+    solve(quest, "13.2")
+    good = quest._fill("13.4", engine.dedent(engine.MISSIONS["13.4"]["solution"])).strip()[4:]
+    s.sql(good)
+    assert not quest.check("13.4") and "the revenue is" in capsys.readouterr().out      # the prices are still zero
+    s.sql("RESTORE TABLE products TO VERSION AS OF 1")
+    assert not quest.check("13.3") and "restore took it away" in capsys.readouterr().out
+    quest.rebuild(13)
+    solve(quest, "13.2", "13.3")
+    s.sql(good.replace("LEFT JOIN stores", "JOIN stores"))
+    assert not quest.check("13.4") and "website" in capsys.readouterr().out
+    s.sql(good.replace("updated_at DESC", "updated_at"))
+    assert not quest.check("13.4") and "corrected order" in capsys.readouterr().out
+    s.sql(f"REVOKE SELECT ON TABLE {quest.full(13, 'vip_customers')} FROM `account users`")
+    assert not quest.check("13.6") and "from above" in capsys.readouterr().out
 
 
 def test_policy_traps(quest):
@@ -402,7 +426,7 @@ def test_exam_time_is_up(quest, capsys):
 
 
 def test_quiz(quest, capsys):
-    for phase in list(engine.PHASES)[1:]:
+    for phase in sorted({q[1] for q in engine.bank().QUIZ}):
         quest.quiz(phase)
         quest.answer(" ".join(right_letters(quest)))
         assert "RESULT: 5 of 5" in capsys.readouterr().out
@@ -445,7 +469,8 @@ def blocks(text, language):
 def test_every_mission_has_a_short_lesson(mission):
     text = lessons.LESSONS[mission]
     prose = re.sub(r"```.*?```", "", text, flags=re.S)
-    assert 20 <= len(re.findall(r"[A-Za-z']+", prose)) <= 130, "too short or too long"
+    least = 5 if mission.startswith("13.") else 20                          # the boss only says where to look
+    assert least <= len(re.findall(r"[A-Za-z']+", prose)) <= 130, "too short or too long"
     for code in blocks(text, "python"):
         compile(code, mission, "exec")
     built = set(re.findall(r"(?:TABLE|VIEW|INTO|(?:toTable|saveAsTable)\(\")\s*(?:IF NOT EXISTS )?(\w+)", engine.MISSIONS[mission]["solution"])) - {"IF"}

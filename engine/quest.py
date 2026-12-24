@@ -291,6 +291,41 @@ spark.sql("DROP TABLE IF EXISTS {schema}.orders_today")
 """,
 }
 
+# Phase 13: the final boss. Several things are broken, and each one hides another
+FRIDAY_JOB = "horizon_quest_friday"
+FRIDAY_PRICES = {"lamp": 44.9, "chair": 120.0, "desk": 310.5, "mug": 12.0}
+NEW_PRODUCT = ("gift box", 25.0)                          # added after the accident, so a RESTORE would lose it
+VIPS = [(1, "Ulisses", "11 95550-0401", "south"), (2, "Vera", "92 95550-0402", "north"), (3, "Wagner", "41 95550-0403", "south")]
+
+
+def _friday():
+    """Three files. Store 9 is the website, which is not in `stores`. Some orders are corrected in a later file."""
+    prices = FRIDAY_PRICES | dict([NEW_PRODUCT])
+    names, files, final = list(prices), {1: [], 2: [], 3: []}, {}
+    for i in range(90):
+        order, store, name, qty = 5000 + i, [1, 2, 3, 4, 9][i % 5], names[(i * 3 + i // 5) % 5], i % 3 + 1
+        shown = "" if i % 7 == 3 else str(prices[name])
+        part = i // 30 + 1
+        files[part].append((order, store, name, shown, qty, f"2026-11-27 {8 + part:02d}:{i % 60:02d}:00"))
+        if i % 12 == 5:
+            qty += 2
+            files[min(3, part + 1)].append((order, store, name, shown, qty, f"2026-11-27 {14 + part:02d}:{i % 60:02d}:00"))
+        final[order] = (store, name, qty, prices[name])
+    return files, final
+
+
+FRIDAY_FILES, FRIDAY_ORDERS = _friday()
+
+
+def _friday_report(orders):
+    region = {i: r for i, _, r in STORES} | {9: "online"}
+    out = {}
+    for store, _, qty, price in orders.values():
+        n, total = out.get(region[store], (0, 0.0))
+        out[region[store]] = (n + 1, round(total + qty * price, 2))
+    return out
+
+
 # Phase 12: the bundle has two mistakes
 LAUNCH_JOB = "horizon_quest_launch"
 LAUNCH_BUNDLE = """bundle:
@@ -590,8 +625,8 @@ class Quest:
         info = PHASES[phase]
         print(f"PHASE {phase}: {info['title']}\n")
         print(f"  Catalog: {self.catalog}\n  Schema:  {self.schema(phase)}"
-              + (f"\n  Files:   {self.landing(phase)}" if phase in (1, 2, 5) else "")
-              + (f"\n  Folder:  {self.folder(phase)}" if phase in (6, 8, 11, 12) else "") + "\n")
+              + (f"\n  Files:   {self.landing(phase)}" if phase in (1, 2, 5, 13) else "")
+              + (f"\n  Folder:  {self.folder(phase)}" if phase in (6, 8, 11, 12, 13) else "") + "\n")
         self._missions(phase)
 
     def restart(self, phase):
@@ -809,6 +844,8 @@ class Quest:
         phase = int(mission.split(".")[0])
         if first_time and all(self.is_done(x) for x in PHASES[phase]["missions"]):
             print(f"\n=== Phase {phase} complete: {PHASES[phase]['title']} ===")
+            if phase == 13:
+                print("The boss is down. The stores open at nine, and the numbers are right.")
             print(f"Rank: {self.rank()}. Run quest.export_save() to keep a copy of your progress.")
             if phase in {q[1] for q in bank().QUIZ}:
                 print(f"Want to check what you remember? Run quest.quiz({phase}).")
@@ -893,7 +930,7 @@ class Quest:
         """Five questions about a phase. No clock and no stars."""
         ids = [q[0] for q in bank().QUIZ if q[1] == phase]
         if not ids:
-            raise ValueError(f"There are quizzes for phases 1 to {max(PHASES)}, like quest.quiz(3).")
+            raise ValueError(f"There are quizzes for phases 1 to {max(q[1] for q in bank().QUIZ)}, like quest.quiz(3).")
         if self.state.get("test", {}).get("kind") == "exam":
             print("You have a practice exam in progress. Go back to it with quest.exam(), or end it with quest.finish().")
             return
@@ -1055,7 +1092,7 @@ class Quest:
         names = [GAME_SCHEMA] + [self.schema(p) for p in PHASES]
         if not confirm:
             print("This permanently deletes these schemas and everything in them, including your save:\n  "
-                  + "\n  ".join(names) + "\n\nIt also deletes the pipeline, the jobs and the workspace folders of phases 5, 6, 8, 11 and 12, and the governed tag of phase 7."
+                  + "\n  ".join(names) + "\n\nIt also deletes the pipeline, the jobs and the workspace folders of phases 5, 6, 8, 11, 12 and 13, and the governed tag of phase 7."
                   "\n\nTo go ahead, run quest.uninstall(confirm=True)")
             return
         for phase, info in PHASES.items():
@@ -1272,6 +1309,41 @@ def clear_12(q):
     except NotFound:
         pass
     _empty(q.folder(12))
+
+
+def setup_13(q):
+    from databricks.sdk.service import jobs
+    _schema(q, 13)
+    q.sql(f"CREATE VOLUME IF NOT EXISTS {q.full(13, 'landing')}")
+    head = "order_id,store_id,product,price,quantity,updated_at\n"
+    for part, rows in FRIDAY_FILES.items():
+        q._put(13, f"friday/part_{part}.csv", head + "".join(",".join(map(str, r)) + "\n" for r in rows))
+    # part 1 was loaded twice, and part 3 never was
+    loaded = [tuple(map(str, r)) + (f"part_{part}.csv",) for part in (1, 1, 2) for r in FRIDAY_FILES[part]]
+    _give(q, 13, "bronze_sales", "order_id STRING, store_id STRING, product STRING, price STRING, quantity STRING, "
+          "updated_at STRING, source_file STRING", loaded)
+    _give(q, 13, "stores", "store_id INT, city STRING, region STRING", STORES)
+    products = q.full(13, "products")
+    _give(q, 13, "products", "product STRING, price DOUBLE", [(k, 39.9 if k == "lamp" else v) for k, v in FRIDAY_PRICES.items()])
+    q.sql(f"UPDATE {products} SET price = 44.9 WHERE product = 'lamp'")
+    q.sql(f"UPDATE {products} SET price = 0")
+    q.sql(f"INSERT INTO {products} VALUES ('{NEW_PRODUCT[0]}', {NEW_PRODUCT[1]})")
+    _give(q, 13, "vip_customers", "id INT, name STRING, phone STRING, region STRING", VIPS)
+    q.sql(f"GRANT SELECT ON SCHEMA `{q.catalog}`.`{q.schema(13)}` TO `account users`")
+    folder = q.folder(13)
+    q.client.workspace.mkdirs(folder)
+    for name in ("load_friday", "build_report"):
+        q._upload_notebook(f"{folder}/{name}", f"# Databricks notebook source\nprint('{name}')\n", "PYTHON")
+    q.client.jobs.create(name=FRIDAY_JOB, tasks=[
+        jobs.Task(task_key=key, notebook_task=jobs.NotebookTask(notebook_path=f"{folder}/{name}"))
+        for key, name in (("load", "load_friday"), ("report", "build_report"))])
+
+
+def clear_13(q):
+    q.sql(f"REVOKE SELECT ON SCHEMA `{q.catalog}`.`{q.schema(13)}` FROM `account users`")
+    for job in list(q.client.jobs.list(name=FRIDAY_JOB)):
+        q.client.jobs.delete(job_id=job.job_id)
+    _delete_folder(q, 13)
 
 
 # ---------------------------------------------------------------- checks
@@ -2160,6 +2232,79 @@ def check_12_5(q):
     need(q._deployed("dev"), "Production is there, but the dev job is gone. They should live side by side.")
 
 
+def check_13_1(q):
+    df = q._table(13, "evidence")
+    q._columns(df, "file_name", "times_loaded")
+    got = {str(r["file_name"]).split("/")[-1]: r["times_loaded"] for r in df.collect()}
+    expected = {"part_1.csv": 2, "part_2.csv": 1, "part_3.csv": 0}
+    need(set(got) == set(expected) and df.count() == 3,
+         f"I expected one row for each file in the folder. I found: {', '.join(sorted(got)) or 'none'}. A file that was never loaded is not in `bronze_sales`.")
+    wrong = [f for f in expected if got[f] != expected[f]]
+    need(not wrong, f"{wrong[0] if wrong else ''} was not loaded {got[wrong[0]] if wrong else ''} time(s).")
+
+
+def check_13_2(q):
+    df = q._table(13, "bronze_sales")
+    q._columns(df, "order_id", "store_id", "product", "price", "quantity", "updated_at")
+    got = sorted((int(r[0]), int(r[1]), r[2]) for r in df.selectExpr("order_id", "quantity", "CAST(updated_at AS STRING)").collect())
+    expected = sorted((r[0], r[4], r[5]) for rows in FRIDAY_FILES.values() for r in rows)
+    need(len(got) >= len(expected), f"The files have {len(expected)} rows, and the table has {len(got)}. Something is still missing."
+         + (" Corrections are rows too: they stay in bronze." if len(got) == len(FRIDAY_ORDERS) else ""))
+    need(len(got) == len(expected), f"The files have {len(expected)} rows, and the table has {len(got)}. Something was loaded more than once.")
+    need(got == expected, "The number of rows is right, but they are not the ones in the files.")
+
+
+def check_13_3(q):
+    df = q._table(13, "products")
+    q._columns(df, "product", "price")
+    got = {r["product"]: r["price"] for r in df.select("product", "price").collect()}
+    need(NEW_PRODUCT[0] in got, f"The prices are back, but the {NEW_PRODUCT[0]} is gone. It was added after the accident, and the restore took it away."
+         if got.get("lamp") else f"The {NEW_PRODUCT[0]} is gone.")
+    need(all(got.values()), "Some prices are still zero.")
+    need(got.get("lamp") != 39.9, "The lamp has an old price. It was changed, on purpose, shortly before the accident.")
+    need(got == FRIDAY_PRICES | dict([NEW_PRODUCT]) and df.count() == len(got), f"Not quite. I found {got}.")
+
+
+def check_13_4(q):
+    df = q._table(13, "friday_report")
+    q._columns(df, "region", "orders", "revenue")
+    got = {r["region"]: (r["orders"], r["revenue"]) for r in df.collect()}
+    expected = _friday_report(FRIDAY_ORDERS)
+    need(None not in got, "One region has no name. Those are the orders of the website: call it `online`.")
+    need("online" in got, "Where are the orders of the website? Store 9 is not in `stores`, and they were lost on the way.")
+    need(set(got) == set(expected) and df.count() == len(expected), f"I expected these regions, one row each: {', '.join(sorted(expected))}. I found: {', '.join(sorted(got))}.")
+    for region, (orders, revenue) in expected.items():
+        need(got[region][0] == orders, f"{region}: {got[region][0]} orders, I expected {orders}."
+             + (" An order that was corrected is still one order." if got[region][0] > orders else ""))
+    for region, (orders, revenue) in expected.items():
+        need(got[region][1] is not None and abs(float(got[region][1]) - revenue) < 0.01,
+             f"{region}: the number of orders is right, but the revenue is {got[region][1]}, and I expected {revenue}. "
+             "Look at the orders without a price, and at which version of a corrected order you kept.")
+
+
+def check_13_5(q):
+    tasks = {t.task_key: t for t in q._job(FRIDAY_JOB).settings.tasks or []}
+    need({"load", "report"} <= set(tasks), f"The job should still have the tasks load and report. I found: {', '.join(tasks) or 'none'}.")
+    need(all(tasks[k].notebook_task for k in ("load", "report")), "Both tasks should still run their notebooks.")
+    need(_waits(tasks["report"], "load"), "`report` can still start before `load` has finished.")
+    need(1 <= (tasks["load"].max_retries or 0) <= 5, "When the network blinks, `load` still gives up at once. Let it try again, between 1 and 5 times.")
+
+
+def check_13_6(q):
+    schema = f"`{q.catalog}`.`{q.schema(13)}`"
+    need("SELECT" not in _grants(q, "TABLE", q.full(13, "vip_customers"), "TABLE"), "`account users` can still read `vip_customers`: there is a grant on the table.")
+    need("SELECT" not in _grants(q, "SCHEMA", schema, "SCHEMA"),
+         "`account users` can still read `vip_customers`. The permission is not on the table. It comes from above.")
+    df = q._table(13, "vip_by_region")
+    q._columns(df, "region", "customers")
+    views = {r["viewName"] for r in q.sql(f"SHOW VIEWS IN {schema}").collect() if not r["isTemporary"]}
+    need("vip_by_region" in views, "`vip_by_region` should be a view.")
+    need(set(df.columns) == {"region", "customers"}, "The view should show only `region` and `customers`.")
+    need({r["region"]: r["customers"] for r in df.collect()} == {"south": 2, "north": 1}, "The counts are not right.")
+    view = q.full(13, "vip_by_region")
+    need("SELECT" in _grants(q, "TABLE", view, "TABLE") | _grants(q, "TABLE", view, "VIEW"), "The view is right. Now marketing has to be able to read it.")
+
+
 # ---------------------------------------------------------------- missions
 PYSPARK = "from pyspark.sql import functions as F\n"
 BRONZE = """CREATE OR REFRESH STREAMING TABLE bronze_orders AS
@@ -3032,6 +3177,80 @@ newest_first = Window.partitionBy("member_id").orderBy(F.col("visit_date").desc(
         On the screen: choose prod in the Deployments panel, and press Deploy.
         """,
         "In a company, a person would not do this. A pull request is approved, and an automatic process deploys with a service principal.", manual=True),
+
+    "13.1": M("Three files", check_13_1,
+        ["Compare two lists: the files that are in the folder, and the `source_file` of the rows in `bronze_sales`.",
+         "An order can appear twice for a good reason, if it was corrected. But the same order with the same updated_at, twice in one file, means that the file was loaded twice."],
+        """
+        files = [f.name for f in dbutils.fs.ls("<LANDING>/friday")]
+        rows = spark.sql('''
+            SELECT source_file, CAST(count(*) / count(DISTINCT order_id, updated_at) AS INT) AS times
+            FROM bronze_sales GROUP BY source_file''').collect()
+        times = {r["source_file"]: r["times"] for r in rows}
+        spark.createDataFrame([(f, times.get(f, 0)) for f in files], "file_name string, times_loaded int") \\
+            .write.mode("overwrite").saveAsTable("evidence")
+        """,
+        "What is missing never shows up in a query on the table itself. You have to compare it with something else."),
+    "13.2": M("Once, and only once", check_13_2,
+        ["You could remove some rows and add others. Or you could remember that bronze can always be made again from the files.",
+         "CREATE OR REPLACE TABLE bronze_sales AS SELECT ... FROM read_files('<LANDING>/friday', format => 'csv', header => true)"],
+        """
+        %sql
+        CREATE OR REPLACE TABLE bronze_sales AS
+        SELECT *, _metadata.file_name AS source_file
+        FROM read_files('<LANDING>/friday', format => 'csv', header => true)
+        """,
+        "This is why the files stay in the landing folder, and why bronze has no clever rules: you can throw it away and start again."),
+    "13.3": M("Everything is free", check_13_3,
+        ["DESCRIBE HISTORY products. When did the prices become zero? And what happened after that?",
+         "RESTORE would bring the prices back and lose the new product. Read the good version with VERSION AS OF, and use it to correct only the prices, with MERGE."],
+        """
+        %sql
+        CREATE OR REPLACE TABLE good_prices AS SELECT * FROM products VERSION AS OF 1;
+        MERGE INTO products t USING good_prices g ON t.product = g.product
+        WHEN MATCHED THEN UPDATE SET t.price = g.price
+        """,
+        "RESTORE takes back everything, the good changes too. Look at what happened after the accident before you use it."),
+    "13.4": M("The only number she wants", check_13_4,
+        ["Three things to remember: a corrected order counts once, in its latest version. Some orders have no price. And the website is not in `stores`.",
+         "Number the rows of each order_id by updated_at, from the newest, and keep 1. LEFT JOIN stores, with coalesce(region, 'online'). For the price, coalesce the one in the order with the one in `products`."],
+        """
+        %sql
+        CREATE OR REPLACE TABLE friday_report AS
+        WITH latest AS (
+          SELECT * FROM bronze_sales
+          QUALIFY row_number() OVER (PARTITION BY order_id ORDER BY updated_at DESC) = 1
+        )
+        SELECT coalesce(s.region, 'online') AS region,
+               count(*) AS orders,
+               round(sum(coalesce(try_cast(l.price AS DOUBLE), p.price) * l.quantity), 2) AS revenue
+        FROM latest l
+        LEFT JOIN stores s ON l.store_id = s.store_id
+        LEFT JOIN products p ON l.product = p.product
+        GROUP BY coalesce(s.region, 'online')
+        """,
+        "One number, and it was wrong for four different reasons. None of them gave an error."),
+    "13.5": M("It happened at two in the morning", check_13_5,
+        ["Look at the job horizon_quest_friday in Jobs & Pipelines. What is the order of the tasks?",
+         "`report` should depend on `load`, and `load` should have retries. In Python, send both tasks again with w.jobs.update."],
+        SDK + """load = jobs.Task(task_key="load", max_retries=2, notebook_task=jobs.NotebookTask(notebook_path="<FOLDER>/load_friday"))
+report = jobs.Task(task_key="report", depends_on=[jobs.TaskDependency(task_key="load")],
+                   notebook_task=jobs.NotebookTask(notebook_path="<FOLDER>/build_report"))
+job_id = next(iter(w.jobs.list(name="horizon_quest_friday"))).job_id
+w.jobs.update(job_id=job_id, new_settings=jobs.JobSettings(tasks=[load, report]))
+""",
+        "Two tasks with no line between them start together. On a quiet night, it even works."),
+    "13.6": M("One more thing", check_13_6,
+        ["Take away the permission first. SHOW GRANTS on the table, and then on the schema: where does it come from?",
+         "REVOKE SELECT ON SCHEMA ... FROM `account users`. Then a view with region and count(*) AS customers, and GRANT SELECT on the view only."],
+        """
+        %sql
+        REVOKE SELECT ON SCHEMA <CATALOG>.<SCHEMA> FROM `account users`;
+        CREATE OR REPLACE VIEW vip_by_region AS
+        SELECT region, count(*) AS customers FROM vip_customers GROUP BY region;
+        GRANT SELECT ON VIEW vip_by_region TO `account users`
+        """,
+        "A permission on a schema covers everything in it, now and in the future. That is handy, until somebody puts the wrong table there."),
 }
 
 PHASES = {
@@ -3048,6 +3267,7 @@ PHASES = {
     10: {"title": "Cold cases", "setup": setup_10},
     11: {"title": "Crossroads", "setup": setup_11, "clear": clear_11},
     12: {"title": "Launch", "setup": setup_12, "clear": clear_12},
+    13: {"title": "Black Friday", "setup": setup_13, "clear": clear_13},
 }
 for _n, _info in PHASES.items():
     _info["missions"] = [m for m in MISSIONS if m.startswith(f"{_n}.")]

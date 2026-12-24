@@ -199,7 +199,7 @@ class LocalSpark:
             return make([(self.clustered.get(self._key(m[1]), []),)], "clusteringColumns array<string>")
         if m := re.match(rf"OPTIMIZE {NAME}", q):
             return self._snapshot(m[1], "OPTIMIZE")
-        if m := re.match(rf"UPDATE {NAME} SET (\w+) = (\w+)(?: WHERE (.+))?$", q):
+        if m := re.match(rf"UPDATE {NAME} SET (\w+) = ([\w.]+)(?: WHERE (.+))?$", q):
             df = self.spark.table(m[1])
             kind = dict(df.dtypes)[m[2]]
             df = df.withColumn(m[2], F.expr(f"CAST(CASE WHEN {m[4] or 'true'} THEN {m[3]} ELSE {m[2]} END AS {kind})"))
@@ -209,6 +209,9 @@ class LocalSpark:
         if m := re.match(rf"CREATE OR REPLACE TABLE {NAME} DEEP CLONE {NAME}", q):
             df = self.spark.table(m[2])
             return self._rewrite(m[1], df.schema, df.collect(), "CLONE")
+        if m := re.match(rf"MERGE INTO {NAME} t USING good_prices g", q):     # only the case of mission 13.3
+            df, good = self.spark.table(m[1]), dict(map(tuple, self.spark.table("good_prices").collect()))
+            return self._rewrite(m[1], df.schema, [(p, good.get(p, price)) for p, price in df.collect()], "MERGE")
         if m := re.match(rf"MERGE INTO {NAME} t", q):          # only the case of mission 3.6
             df = self.spark.table(m[1])
             rows = dict(tuple(r) for r in df.collect())
@@ -221,6 +224,9 @@ class LocalSpark:
         schema, volume = path.split("/")[3:5]
         if (schema, volume) in self.dropped:
             raise RuntimeError(f"[PATH_NOT_FOUND] stale volume: {path}")
+
+    def createDataFrame(self, rows, schema):
+        return self.spark.createDataFrame(rows, schema)
 
     @property
     def readStream(self):

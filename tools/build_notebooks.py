@@ -61,11 +61,12 @@ def phase(n, path, intro, missions, outro):
         number = title.split()[0]
         story, _, task = text.strip().partition("**Mission:**")
         starters = starter if isinstance(starter, list) else [starter]
-        cells += [("markdown", f"## {title}\n{story.strip()}\n\n### Learn\n{LESSONS[number].strip()}"),
+        lesson = f"### Learn\n{LESSONS[number].strip()}" if n != 13 else f"*Stuck? {LESSONS[number].strip()}*"
+        cells += [("markdown", f"## {title}\n{story.strip()}\n\n{lesson}"),
                   ("markdown", f"### Your turn\n**Mission {number}:** {task.strip()}"),
                   *[("code", s) for s in starters], ("code", f'quest.check("{number}")')]
     cells.append(("code", "quest.progress()"))
-    if n:
+    if n in EXAM_NOTES:
         cells += [("markdown", NOTES_TEXT), *[("markdown", note) for note in EXAM_NOTES[n]],
                   ("markdown", QUIZ_TEXT), ("code", f"quest.quiz({n})"), ("code", 'quest.answer("")')]
     notebook(path, cells + [("markdown", outro)])
@@ -774,13 +775,75 @@ It works. The director is waiting.
 **Mission:** deploy the same bundle to `prod`.
 """, "# This one is not done here either.\n"),
 ], """
-### That was the last one
+### One more
 
 From a pile of messy files to a job in production, described in a file, that anybody on the team can deploy.
 
 To remove the two jobs of this phase, use `databricks bundle destroy` for each target, or `quest.restart(12)`, which also erases your progress in it.
 
-Now try the practice exam, in `exam/practice_exam`. And tell me what you thought: [open an issue](https://github.com/madsonrick/lakehouse-quest/issues).
+### Next: `phase_13_black_friday`
+
+The final boss. Nobody will explain anything.
+""")
+
+phase(13, "phases/phase_13_black_friday.ipynb", """
+# Phase 13: Black Friday
+
+Saturday, 5:40 in the morning. Your phone rings.
+
+*"We sold more than ever yesterday. The dashboard says we made almost nothing. The stores open at nine, and the board meets at ten. What is going on?"*
+
+**This is the final boss.** There are no lessons here, only problems. Nobody knows how many things are broken. What they know is what they saw, and people do not always describe it well.
+
+| Where | What is inside |
+|---|---|
+| `friday/`, in the landing volume | The sales files of yesterday |
+| `bronze_sales` | What was loaded from them. In theory |
+| `stores`, `products` | You know these |
+| `vip_customers` | Names and phone numbers |
+| `horizon_quest_friday` | The job that ran last night |
+
+Look before you touch. The hints are there, but they cost stars, as always.
+""", [
+    ("13.1 Three files", """
+*"There were three files. I am sure all three arrived. The load failed, I ran it again, and then it was fine. I think."* (night shift)
+
+**Mission:** find out what really went in. Create `evidence` with one row for **each file in the folder**: `file_name` and `times_loaded`.
+""", ["%sql\nSELECT * FROM bronze_sales LIMIT 20\n", PY]),
+    ("13.2 Once, and only once", """
+*"Can you just delete the wrong rows?"* (same person)
+
+**Mission:** make `bronze_sales` right: every row of every file, once.
+""", SQL),
+    ("13.3 Everything is free", """
+*"I was only changing the price of the lamp. Then I registered the gift box, and it looked normal."* (product team)
+
+**Mission:** put the right prices back in `products`, without losing anything that was done on purpose.
+""", SQL),
+    ("13.4 The only number she wants", """
+*"By region. And do not forget the website this time. It is store 9."* (the director)
+
+**Mission:** create `friday_report` with `region`, `orders` and `revenue`. The website is the region `online`.
+""", SQL),
+    ("13.5 It happened at two in the morning", """
+*"Some days the report is from the day before. And when the network blinks, everything stops, even if it is back a minute later."* (night shift again)
+
+**Mission:** correct the job `horizon_quest_friday`, so that neither of them happens again. You do not need to run it.
+""", JOBS),
+    ("13.6 One more thing", """
+*"By the way, marketing sent me our list of VIP customers, with their phone numbers. How do they have that? They only need to know how many there are in each region."* (the director, on her way out)
+
+**Mission:** make sure `account users` cannot read `vip_customers`. Give them a view called `vip_by_region`, with `region` and `customers` (how many).
+""", SQL),
+], """
+### 8:52
+
+The numbers are right, the job is right, and the phone numbers are safe. Somebody brings you coffee.
+
+That was Lakehouse Quest. Run `quest.progress()` to see your stars, and `quest.export_save()` to keep them.
+
+- Studying for the certification? The practice exam is in `exam/practice_exam`
+- Liked it, or found something wrong? [Open an issue](https://github.com/madsonrick/lakehouse-quest/issues)
 """)
 
 
@@ -838,7 +901,7 @@ def silent(fn, *args):
         value = fn(*args)
     return value, out.getvalue().strip()[-300:]
 
-PHASES_TO_TEST = [7]         # the ones that changed. For all of them: list(_engine.PHASES)
+PHASES_TO_TEST = [13]         # the ones that changed. For all of them: list(_engine.PHASES)
 
 original, report = copy.deepcopy(quest.state), {}
 report["question_bank"] = "PASS" if len(_engine.bank().EXAM) == 135 else "FAIL"
