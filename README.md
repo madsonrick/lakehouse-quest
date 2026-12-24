@@ -94,9 +94,9 @@ You do not need to know window functions, `MERGE`, nested data or anything speci
 | 10. Cold cases | Six problems that nobody solved | Skew, spill, broadcast, slow jobs, clusters that do not start | Playable |
 | 11. Crossroads | One job has to handle every kind of day | Parameters, conditions, loops, run if, triggers | Playable |
 | 12. Launch | Your work leaves the notebook | Deploying a bundle: validate, variables, dev and prod | In testing |
-| 13. Black Friday | The final boss: everything at once, and no lessons | All of the above | In testing |
+| 13. Black Friday | The final boss: everything at once, and no lessons | All of the above | Playable |
 
-Phases 0 to 11 were tested from start to finish on Free Edition. *In testing* means that a phase works in the automatic tests, but has not been played there from start to finish.
+Everything was tested on Free Edition, except the three missions of phase 12 in which you deploy a bundle yourself. Those have only been tested with a simulated deployment.
 
 This is an early version. If something breaks or a mission is confusing, please [open an issue](https://github.com/madsonrick/lakehouse-quest/issues).
 

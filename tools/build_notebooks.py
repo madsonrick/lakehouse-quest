@@ -901,7 +901,7 @@ def silent(fn, *args):
         value = fn(*args)
     return value, out.getvalue().strip()[-300:]
 
-PHASES_TO_TEST = [13]         # the ones that changed. For all of them: list(_engine.PHASES)
+PHASES_TO_TEST = list(_engine.PHASES)      # or, for example, [5, 6, 8]
 
 original, report = copy.deepcopy(quest.state), {}
 report["question_bank"] = "PASS" if len(_engine.bank().EXAM) == 135 else "FAIL"
