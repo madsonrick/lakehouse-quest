@@ -72,6 +72,13 @@ job     ──►  the whole thing                       10.4
       └── task   ──►  one piece of the data
 cluster ──►  the machines that do it               10.5
 """,
+    11: """
+                          yes
+count_new ──► any_new? ───────► load_orders ──► each_region ──► clean_up
+(11.1)        (11.2)            (11.2)          (11.3)          (11.4)
+                 │                              south, north...
+                 └── no: the rest is skipped
+""",
 }
 
 LESSONS = {
@@ -321,6 +328,24 @@ SELECT * FROM read_files(
 ```
 
 For good rows, `_rescued_data` is empty. For the others, it shows the original value.
+""",
+    "2.7": """
+Files change without telling you. When Auto Loader finds a column that it does not know, it does something surprising: it **stops**, with an error. Before that, it writes down the new column. The next run works, and the table has one more column.
+
+This is called **schema evolution**. For the table to accept the column, the writing side needs `mergeSchema`:
+
+```python
+(stream.writeStream
+    .option("checkpointLocation", base + "/_state/menu_checkpoint")
+    .option("mergeSchema", "true")
+    .trigger(availableNow=True)
+    .toTable("menu_stream")
+    .awaitTermination())
+```
+
+Rows that arrived before have `NULL` in the new column.
+
+The cell turns red when it stops. Here, that is part of the plan.
 """,
     # ------------------------------------------------------------ 3. Transformation
     "3.1": """
@@ -1066,6 +1091,112 @@ Before you choose a treatment, ask **where** it hurts:
 
 More machines are rarely the answer. They help when there is a lot of work, and it is well divided.
 """,
+    # ------------------------------------------------------------ 11. Crossroads
+    "11.1": """
+A **job parameter** is a value that you choose when a run starts. It has a default, for the days when nobody chooses.
+
+```python
+w.jobs.create(
+    name="cafe_menu",
+    parameters=[jobs.JobParameterDefinition(name="season", default="summer")],
+    tasks=[print_menu],
+)
+```
+
+The notebook reads it with a widget, and does not need to know who started it:
+
+```python
+season = dbutils.widgets.get("season")
+```
+
+Without this, people copy the job and change one line in each copy. On the screen, look for **Job parameters** on the right.
+""",
+    "11.2": """
+Tasks do not share variables. To pass on a small value, a task writes a **task value**:
+
+```python
+dbutils.jobs.taskValues.set(key="guests", value=12)
+```
+
+Another task reads it with `{{tasks.count_tables.values.guests}}`: the name of the task, and then the name of the value.
+
+An **If/else condition** is a task that compares two things. What comes after it says which answer it waits for:
+
+```python
+is_full = jobs.Task(task_key="is_full",
+    depends_on=[jobs.TaskDependency(task_key="count_tables")],
+    condition_task=jobs.ConditionTask(left="{{tasks.count_tables.values.guests}}",
+                                      op=jobs.ConditionTaskOp.EQUAL_TO, right="40"))
+call_help = jobs.Task(task_key="call_help",
+    depends_on=[jobs.TaskDependency(task_key="is_full", outcome="true")],
+    notebook_task=jobs.NotebookTask(notebook_path="/Workspace/Users/ana/call_help"))
+```
+
+The other side is **Excluded**, and that is not an error.
+""",
+    "11.3": """
+**For each** repeats one task for every item of a list. Each round receives its item as `{{input}}`.
+
+```python
+one_cake = jobs.Task(task_key="one_cake",
+    notebook_task=jobs.NotebookTask(notebook_path="/Workspace/Users/ana/bake",
+                                    base_parameters={"flavour": "{{input}}"}))
+bake_all = jobs.Task(task_key="bake_all",
+    for_each_task=jobs.ForEachTask(inputs='["lemon", "carrot", "chocolate"]',
+                                   concurrency=3, task=one_cake))
+```
+
+- `inputs` is a list. You can write it, as here, or take it from a task value
+- `concurrency` is how many rounds run at the same time. The default is one
+
+If one round fails, you can repair only that one.
+""",
+    "11.4": """
+Normally, a task runs only if everything before it worked. **Run if** changes that rule:
+
+| Run if | Good for |
+|---|---|
+| All succeeded, the default | The next step |
+| All done | Cleaning up, whether it worked or not |
+| At least one failed | Telling somebody |
+
+```python
+send_alert = jobs.Task(task_key="send_alert",
+    depends_on=[jobs.TaskDependency(task_key="bake_all")],
+    run_if=jobs.RunIf.AT_LEAST_ONE_FAILED,
+    notebook_task=jobs.NotebookTask(notebook_path="/Workspace/Users/ana/send_alert"))
+```
+
+One detail: if everything before a task was **Excluded**, that task is Excluded too, whatever its rule says.
+""",
+    "11.5": """
+To start a job with another value, you do not edit it. You choose the value for that run only:
+
+```python
+run_id = w.jobs.run_now(job_id=job_id, job_parameters={"season": "winter"}).run_id
+```
+
+On the screen, it is the arrow next to **Run now**.
+
+Test each path of a job at least once before you trust it. The path that nobody tried is the one that fails on a holiday.
+""",
+    "11.6": """
+A schedule asks "what time is it?". Sometimes the better question is "is there something new?".
+
+| Trigger | It starts when |
+|---|---|
+| File arrival | a new file reaches a volume |
+| Table update | somebody changes a table |
+
+```python
+trigger = jobs.TriggerSettings(
+    pause_status=jobs.PauseStatus.UNPAUSED,
+    file_arrival=jobs.FileArrivalTriggerConfiguration(url="/Volumes/main/cafe/files/"))
+w.jobs.update(job_id=job_id, new_settings=jobs.JobSettings(trigger=trigger))
+```
+
+For a table, it is `table_update`, with a list of full names in `table_names`.
+""",
 }
 
 # What the certification exam asks and the missions do not show. One heading per idea, always as a choice:
@@ -1241,35 +1372,6 @@ A **full refresh** starts again from zero. For a streaming table, that means rea
 | Manual | You, or another system, start it |
 
 If the data decides, do not use a schedule that looks every five minutes. It costs more, and is still late.
-""", """
-### Changing the path
-
-| You want | Use |
-|---|---|
-| To try again after a short failure | **Retries** |
-| One path if there are new rows, another if not | **If/else** condition |
-| The same task for each of 40 stores | **For each**, with a limit on how many run together |
-| A task that runs only in some situations | **Run if** |
-
-**Run if** looks at the tasks before it. The options you will see most:
-
-| Option | It runs when |
-|---|---|
-| All succeeded (the default) | everything went well |
-| All done | everything ended, well or not. Good for cleaning up |
-| At least one failed | something went wrong. Good for alerts |
-| None failed | nothing failed, even if some were skipped |
-""", """
-### Tasks that talk to each other
-
-Tasks do not share variables or temporary views. To pass a small value, one of them sets a **task value**, and the other reads it:
-
-```python
-dbutils.jobs.taskValues.set(key="new_rows", value=120)
-dbutils.jobs.taskValues.get(taskKey="count_rows", key="new_rows")
-```
-
-For a value that you choose when the job starts, like a date, use a **job parameter**. The notebook reads it with `dbutils.widgets.get("run_date")`.
 """, """
 ### Kinds of task
 
@@ -1479,6 +1581,49 @@ On serverless compute and SQL warehouses, you use the **query profile**: it show
 | `repartition(200)` | Makes more pieces, or fewer, of about the same size. It needs a shuffle |
 | `coalesce(10)` | Makes fewer, by joining the ones it has. No shuffle, but the pieces can be uneven |
 """],
+    11: ["""
+### Changing the path
+
+| You want | Use |
+|---|---|
+| To try again after a short failure | **Retries** |
+| One path if there are new rows, another if not | **If/else** condition |
+| The same task for each of 40 stores | **For each**, with a limit on how many run together |
+| A task that runs only in some situations | **Run if** |
+
+**Run if** looks at the tasks before it. The options you will see most:
+
+| Option | It runs when |
+|---|---|
+| All succeeded (the default) | everything went well |
+| All done | everything ended, well or not. Good for cleaning up |
+| At least one failed | something went wrong. Good for alerts |
+| None failed | nothing failed, even if some were skipped |
+""", """
+### Tasks that talk to each other
+
+Tasks do not share variables or temporary views. To pass a small value, one of them sets a **task value**, and the other reads it:
+
+```python
+dbutils.jobs.taskValues.set(key="new_rows", value=120)
+dbutils.jobs.taskValues.get(taskKey="count_rows", key="new_rows")
+```
+
+For a value that you choose when the job starts, like a date, use a **job parameter**. The notebook reads it with `dbutils.widgets.get("run_date")`.
+
+In the settings of another task, write `{{tasks.count_rows.values.new_rows}}`. It is the better way, because the notebook does not need to know the names of the other tasks. Task values are for **small** things: large data goes into a table.
+""", """
+### Which one is it?
+
+| The story says | Think of |
+|---|---|
+| "It fails sometimes, and works the next minute" | Retries |
+| "On Sundays there is nothing to load" | If/else |
+| "The same notebook, for each of our 40 stores" | For each |
+| "Delete the temporary files, even if it fails" | Run if: All done |
+| "Load last Tuesday again" | A job parameter |
+| "As soon as the other team finishes their table" | Table update trigger |
+"""],
 }
 
 # Objectives of the official exam guide (August 2026), in our own words, and where the game explains them.
@@ -1490,7 +1635,7 @@ STUDY_MAP = [
     ("Ingestion (21%)", [
         ("Batch, streaming and incremental loading", "Missions 2.1 to 2.4"),
         ("COPY INTO", "Missions 2.2 and 2.3"),
-        ("Auto Loader, schema evolution, and how it finds files", "Mission 2.4; notes of phase 2"),
+        ("Auto Loader, schema evolution, and how it finds files", "Missions 2.4 and 2.7; notes of phase 2"),
         ("Lakeflow Connect, managed and standard connectors", "Notes of phase 2"),
         ("Databases with JDBC, and REST APIs", "Notes of phase 2"),
         ("Choosing between the tools", "Notes of phase 2"),
@@ -1506,9 +1651,9 @@ STUDY_MAP = [
         ("Data quality rules", "Missions 4.5, 5.2 and 5.3"),
     ]),
     ("Lakeflow Jobs (16%)", [
-        ("Retries, conditions and loops", "Mission 6.5; notes of phase 6"),
-        ("Kinds of task and dependencies", "Missions 6.1 and 6.2; notes of phase 6"),
-        ("Schedules, file arrival and table update triggers", "Mission 6.6; notes of phase 6"),
+        ("Retries, conditions and loops", "Missions 6.5 and 11.2 to 11.4; notes of phase 11"),
+        ("Kinds of task and dependencies", "Missions 6.1, 6.2 and 11.2; notes of phase 6"),
+        ("Schedules, file arrival and table update triggers", "Missions 6.6 and 11.6; notes of phase 6"),
         ("Clock or data: which trigger to choose", "Notes of phase 6"),
     ]),
     ("CI/CD (10%)", [

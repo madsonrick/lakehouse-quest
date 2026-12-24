@@ -11,6 +11,7 @@ from pyspark.sql import SparkSession
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "engine"), str(ROOT / "tests"), str(ROOT / "tools")]
 import databricks.sdk
+import databricks.sdk.service.jobs
 import lessons
 import quest as engine
 from fake_client import FakeClient
@@ -237,6 +238,33 @@ def test_cold_case_traps(quest):
     assert not quest.check("10.6")
     s.sql("CREATE OR REPLACE TABLE prescriptions AS SELECT case_id, 'magic' AS treatment FROM cases")
     assert not quest.check("10.6")
+
+
+def test_new_column_traps(quest):
+    quest.start(2)
+    with pytest.raises(ValueError):
+        quest.deliver("coupons")                                            # first load what is there
+    quest.spark.sql(f"CREATE TABLE bronze_loyalty AS SELECT * FROM read_files('{quest.landing(2)}/loyalty', header => true)")
+    quest.deliver("coupons")
+    assert not quest.check("2.7")                                           # not a stream
+
+
+def test_smart_job_traps(quest):
+    jobs = databricks.sdk.service.jobs
+    quest.start(11)
+    solve(quest, "11.1", "11.2", "11.3", "11.4")
+    job = quest._job(engine.SMART_JOB)
+    tasks = {t.task_key: t for t in job.settings.tasks}
+    quest.client.jobs.run_now(job_id=job.job_id)
+    assert not quest.check("11.5")                                          # the quiet day was not tried
+    tasks["clean_up"].run_if = None
+    assert not quest.check("11.4") and quest.check("11.3")
+    tasks["each_region"].for_each_task.concurrency = None
+    assert not quest.check("11.3") and quest.check("11.2")
+    tasks["load_orders"].depends_on[0].outcome = "false"
+    assert not quest.check("11.2") and quest.check("11.1")
+    job.settings.parameters = [jobs.JobParameterDefinition(name="day", default="")]
+    assert not quest.check("11.1")
 
 
 def test_weak_tests_are_caught(quest):

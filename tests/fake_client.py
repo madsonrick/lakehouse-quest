@@ -103,12 +103,12 @@ class FakeClient:
         return job
 
     def update_job(self, job_id, new_settings):
-        for field in ("tasks", "schedule"):
+        for field in ("tasks", "schedule", "trigger", "parameters"):
             if getattr(new_settings, field) is not None:
                 setattr(self.job_list[job_id].settings, field, getattr(new_settings, field))
 
-    def run_now(self, job_id):
-        run = Obj(run_id=next(self.ids), job_id=job_id, repair_history=[Obj(type=enum("ORIGINAL"))], tasks=[], state=None)
+    def run_now(self, job_id, job_parameters=None):
+        run = Obj(run_id=next(self.ids), job_id=job_id, parameters=job_parameters or {}, repair_history=[Obj(type=enum("ORIGINAL"))], tasks=[], state=None)
         self.run_list[run.run_id] = run
         self.execute(run)
         return run
@@ -118,17 +118,44 @@ class FakeClient:
         self.execute(self.run_list[run_id])
 
     def execute(self, run):
-        results = {}
-        for task in self.job_list[run.job_id].settings.tasks:
-            if any(results[d.task_key] != "SUCCESS" for d in task.depends_on or []):
+        settings = self.job_list[run.job_id].settings
+        parameters = {p.name: p.default for p in settings.parameters or []} | run.parameters
+        results, answers, values = {}, {}, {}
+
+        def fill(text):
+            return re.sub(r"\{\{tasks\.(\w+)\.values\.(\w+)\}\}", lambda m: json.dumps(values[m[1], m[2]]), text)
+
+        def notebook(task, more):
+            given = parameters | (task.notebook_task.base_parameters or {}) | more
+            dbutils = Obj(widgets=Obj(text=lambda name, default: given.setdefault(name, default), get=given.__getitem__),
+                          jobs=Obj(taskValues=Obj(set=lambda key, value: values.update({(task.task_key, key): value}))))
+            code = self.notebooks[task.notebook_task.notebook_path].replace("spark_catalog.", "")
+            exec(code, {"spark": self.local, "dbutils": dbutils})
+
+        for task in settings.tasks:
+            before = [(results[d.task_key], d.outcome in (None, answers.get(d.task_key))) for d in task.depends_on or []]
+            if before and all(r == "EXCLUDED" or not chosen for r, chosen in before):
+                results[task.task_key] = "EXCLUDED"
+                continue
+            always = task.run_if == jobs.RunIf.ALL_DONE
+            if task.condition_task:
+                assert task.condition_task.op == jobs.ConditionTaskOp.GREATER_THAN
+                answers[task.task_key] = str(int(fill(task.condition_task.left)) > int(task.condition_task.right)).lower()
+                results[task.task_key] = "SUCCESS"
+                continue
+            if not always and any(results[d.task_key] != "SUCCESS" for d in task.depends_on or []):
                 results[task.task_key] = "UPSTREAM_FAILED"
                 continue
-            code = self.notebooks[task.notebook_task.notebook_path].replace("spark_catalog.", "")
             try:
-                exec(code, {"spark": self.local})
+                if task.for_each_task:
+                    for item in json.loads(fill(task.for_each_task.inputs)):
+                        given = task.for_each_task.task.notebook_task.base_parameters
+                        notebook(task.for_each_task.task, {k: v.replace("{{input}}", item) for k, v in given.items()})
+                else:
+                    notebook(task, {})
                 results[task.task_key] = "SUCCESS"
             except Exception:
                 results[task.task_key] = "FAILED"
         run.tasks = [Obj(task_key=k, state=Obj(result_state=enum(v))) for k, v in results.items()]
-        final = "SUCCESS" if set(results.values()) == {"SUCCESS"} else "FAILED"
+        final = "SUCCESS" if set(results.values()) <= {"SUCCESS", "EXCLUDED"} else "FAILED"
         run.state = Obj(life_cycle_state=enum("TERMINATED"), result_state=enum(final))

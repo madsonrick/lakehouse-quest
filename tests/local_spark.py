@@ -12,6 +12,7 @@ Some behaviours seen on a real workspace are reproduced on purpose:
 import os
 import re
 import shutil
+from pathlib import Path
 
 from pyspark.sql import functions as F
 
@@ -34,8 +35,50 @@ class Reader:
         assert "cloudFiles.schemaLocation" in self.opts
         self.local.readable(path)
         spark = self.local.spark
+        if self.opts["cloudFiles.format"] == "csv":
+            return Evolving(self.local, self.opts, path)
         schema = spark.read.json(path).schema
         return Frame(self.local, spark.readStream.schema(schema).json(path))
+
+
+class Evolving:
+    """Auto Loader with CSV files: it stops when a new column appears, and knows it the next time."""
+
+    def __init__(self, local, options, path):
+        self.local, self.options, self.path, self.writeStream = local, options, path, self
+
+    def option(self, k, v):
+        self.options[k] = v
+        return self
+
+    def trigger(self, availableNow):
+        return self
+
+    def toTable(self, name):
+        def memory(option, file):
+            os.makedirs(self.options[option], exist_ok=True)
+            return Path(self.options[option]) / file
+        schema, done = memory("cloudFiles.schemaLocation", "columns"), memory("checkpointLocation", "files")
+        seen = done.read_text().split() if done.exists() else []
+        new = [f for f in sorted(os.listdir(self.path)) if f not in seen]
+        read = lambda f: self.local.spark.read.csv(f"{self.path}/{f}", header=True, inferSchema=True)
+        columns = {c for f in new for c in read(f).columns}
+        known = set(schema.read_text().split()) if schema.exists() else columns
+        schema.write_text(" ".join(known | columns))
+        if columns - known:
+            raise RuntimeError(f"[UNKNOWN_FIELD_EXCEPTION.NEW_FIELDS_IN_FILE] {columns - known}")
+        frames = [self.local.spark.table(name)] if self.local.spark.catalog.tableExists(name) else []
+        whole = None
+        for df in frames + [read(f) for f in new]:
+            whole = df if whole is None else whole.unionByName(df, allowMissingColumns=True)
+        if new:
+            assert not frames or set(whole.columns) == set(frames[0].columns) or self.options.get("mergeSchema") == "true"
+            self.local._rewrite(name, whole.schema, whole.collect(), "STREAMING UPDATE")
+        done.write_text(" ".join(seen + new))
+        return self
+
+    def awaitTermination(self):
+        pass
 
 
 class Frame:

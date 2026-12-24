@@ -234,6 +234,16 @@ Somebody typed text into the amount column of `returns/`. A strict load would tu
 **Mission:** load `returns/` into a table called `bronze_returns` with a numeric `amount`. Keep all rows,
 and keep the values that do not fit in a column called `_rescued_data`.
 """, SQL),
+    ("2.7 A column nobody announced", """
+The loyalty club sends a file every week, in the folder `loyalty/`. Next week, there will be one more column. They will forget to tell you.
+
+**Mission:**
+1. Load `loyalty/` into a table called `bronze_loyalty`, with Auto Loader
+2. Run `quest.deliver("coupons")`: the next file arrives
+3. Load again, until the table has the rows of both files and the column `coupon`
+
+The files are CSV. Auto Loader reads their first line as the header.
+""", PY),
 ], """
 ### Next: `phase_3_transformation`
 
@@ -634,7 +644,69 @@ The last page of the folder has six symptoms, and somebody's note: "Buy bigger m
 **Mission:** create `prescriptions` with one row per `case_id` and the best `treatment` for it. Use the words in the table `treatments`. One of them is not needed.
 """, ["%sql\nSELECT * FROM cases ORDER BY case_id\n", "%sql\nSELECT * FROM treatments\n", SQL]),
 ], """
-### Case closed
+### Next: `phase_11_crossroads`
+
+Jobs that can decide.
+""")
+
+phase(11, "phases/phase_11_crossroads.ipynb", """
+# Phase 11: Crossroads
+
+The nightly job works. But on days without orders, it fails. For each region, somebody made a copy of it. And it leaves a table behind whenever something goes wrong.
+
+You will build one job that can decide. This is phase 6 again, with more turns, so play that one first.
+
+The game has put four notebooks in the folder printed below. Open them: they are short.
+
+| Notebook | What it does |
+|---|---|
+| `count_new` | Counts the orders of the day, and writes two task values: `new_rows` and `regions` |
+| `load_orders` | Puts the orders of the day in a work table |
+| `region_report` | Makes the report of one region. It needs a parameter called `region` |
+| `clean_up` | Removes the work table |
+
+The orders are in the table `arrivals`. On `day_1` there are twelve. On `day_2`, none.
+
+You can use the **Jobs & Pipelines** screen, Python, or both. The game looks at the job, not at how you made it. In Python, `w.jobs.update` replaces the whole list of tasks,
+so always send all of them.
+""", [
+    ("11.1 One job, any day", """
+Somebody needs the orders of last Tuesday. The old job only knows today.
+
+**Mission:** create a job called `horizon_quest_smart` with
+- a **job** parameter called `day`, with the default `day_1`
+- a task called `count_new`, which runs the notebook `count_new`
+""", JOBS),
+    ("11.2 Is there anything to do?", """
+Sunday, no orders. The job fails, and somebody gets a call.
+
+**Mission:** add two tasks:
+- `any_new`, an If/else condition: is `new_rows`, from `count_new`, greater than 0?
+- `load_orders`, which runs the notebook `load_orders`, only when the answer is **true**
+""", JOBS),
+    ("11.3 One task, many regions", """
+Three regions, three copies of the same task. A fourth region opens in May.
+
+**Mission:** add a For each task called `each_region`, after `load_orders`. It repeats the notebook `region_report` for every item of the task value `regions`, at least two at a time.
+Each round gives its item to the parameter `region`.
+""", JOBS),
+    ("11.4 Whatever happens", """
+When a report fails, the work table stays there, and the next day starts with old data.
+
+**Mission:** add a task called `clean_up`, after `each_region`, that runs the notebook `clean_up` **even if a report failed**.
+""", JOBS),
+    ("11.5 Dress rehearsal", """
+On paper, it is perfect. So was the last one.
+
+**Mission:** run the job twice, once with `day_1` and once with `day_2`, and wait until both have finished. It takes a few minutes.
+""", JOBS),
+    ("11.6 Do not look at the clock", """
+The orders arrive at two, or at four, or at six. No schedule is right.
+
+**Mission:** make the job start when the table `arrivals` is updated. Leave the trigger **paused**, so the game does not spend your free quota.
+""", JOBS),
+], """
+### You can stop looking at the clock
 
 Now try the practice exam, in `exam/practice_exam`.
 """)
@@ -694,7 +766,7 @@ def silent(fn, *args):
         value = fn(*args)
     return value, out.getvalue().strip()[-300:]
 
-PHASES_TO_TEST = list(_engine.PHASES)      # or, for example, [5, 6, 8]
+PHASES_TO_TEST = [1, 2, 9, 10, 11]         # the ones that changed. For all of them: list(_engine.PHASES)
 
 original, report = copy.deepcopy(quest.state), {}
 report["question_bank"] = "PASS" if len(_engine.bank().EXAM) == 135 else "FAIL"

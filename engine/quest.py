@@ -174,6 +174,9 @@ RETURN_ROWS = 12
 RETURNS_CSV = "return_id,order_id,amount\n" + "".join(
     f"{i},{1000 + i},{BAD_RETURNS.get(i, i * 2.5)}\n" for i in range(1, RETURN_ROWS + 1))
 
+LOYALTY = {"week_1": "member_id,points\n" + "".join(f"{i},{i * 10}\n" for i in range(1, 9)),
+           "week_2": "member_id,points,coupon\n" + "".join(f"{i},{i * 5},{'MAY10' if i % 2 else ''}\n" for i in range(9, 14))}
+
 
 # Phase 3: two date formats, untidy product names, corrected orders, missing prices
 CATALOG_PRICES = {"lamp": 39.9, "chair": 120.0, "desk": 310.5, "mug": 12.0, "rug": 89.9}
@@ -253,6 +256,36 @@ REPORT_TASK = """# Databricks notebook source
 # Task "report": needs the table created by "load"
 spark.sql("CREATE OR REPLACE TABLE {schema}.nightly_report AS SELECT count(*) AS orders, sum(usd) AS usd FROM {schema}.nightly_sales")
 """
+
+# Phase 11
+SMART_JOB = "horizon_quest_smart"
+ARRIVALS = [("day_1", i, ["south", "north", "northeast"][i % 3], 10.0 * i) for i in range(1, 13)]     # nothing arrives on day_2
+SMART_NOTEBOOKS = {
+    "count_new": """# Databricks notebook source
+# How many orders arrived on this day, and in which regions? The answers become task values.
+dbutils.widgets.text("day", "day_1")
+day = dbutils.widgets.get("day")
+rows = spark.table("{schema}.arrivals").where(f"day = '{{day}}'")
+dbutils.jobs.taskValues.set(key="new_rows", value=rows.count())
+dbutils.jobs.taskValues.set(key="regions", value=sorted(r["region"] for r in rows.select("region").distinct().collect()))
+""",
+    "load_orders": """# Databricks notebook source
+# Puts the orders of the day in a work table
+dbutils.widgets.text("day", "day_1")
+day = dbutils.widgets.get("day")
+spark.sql(f"CREATE OR REPLACE TABLE {schema}.orders_today AS SELECT * FROM {schema}.arrivals WHERE day = '{{day}}'")
+""",
+    "region_report": """# Databricks notebook source
+# Makes the report of one region
+dbutils.widgets.text("region", "")
+region = dbutils.widgets.get("region")
+spark.sql(f"INSERT INTO {schema}.reports SELECT '{{region}}' AS region, sum(amount) AS total FROM {schema}.orders_today WHERE region = '{{region}}'")
+""",
+    "clean_up": """# Databricks notebook source
+# Removes the work table
+spark.sql("DROP TABLE IF EXISTS {schema}.orders_today")
+""",
+}
 
 # Phase 9: the sign-up form was sent twice by some people, with other spaces and capitals
 MEMBERS = [(1, "Ana Souza", "2026-01-15", 120), (2, "Bruno Lima", "2026-01-20", None), (3, "Carla Dias", "2026-02-03", 45),
@@ -518,7 +551,7 @@ class Quest:
         print(f"PHASE {phase}: {info['title']}\n")
         print(f"  Catalog: {self.catalog}\n  Schema:  {self.schema(phase)}"
               + (f"\n  Files:   {self.landing(phase)}" if phase in (1, 2, 5) else "")
-              + (f"\n  Folder:  {self.folder(phase)}" if phase in (6, 8) else "") + "\n")
+              + (f"\n  Folder:  {self.folder(phase)}" if phase in (6, 8, 11) else "") + "\n")
         self._missions(phase)
 
     def restart(self, phase):
@@ -606,7 +639,7 @@ class Quest:
             done = done[-1:]     # each solution contains the previous ones, and every run takes a minute
         for m in done:
             self._use(phase)     # each time: the schema may have been created by the previous mission
-            self.play_solution(m)
+            self.play_solution(m, rebuilding=True)
 
     def _put(self, phase, path, text):
         target = f"{self.landing(phase)}/{path}"
@@ -617,12 +650,15 @@ class Quest:
     def deliver(self, what):
         """New files arrive in the landing volume."""
         deliveries = {"february": (2, "sales/sales_2026_02.csv", FEB_CSV),
-                      "day_2": (5, "orders/day_2.csv", _day_csv("day_2"))}
+                      "day_2": (5, "orders/day_2.csv", _day_csv("day_2")),
+                      "coupons": (2, "loyalty/week_2.csv", LOYALTY["week_2"])}
         if what not in deliveries:
             raise ValueError(f"Unknown delivery. Available: {', '.join(deliveries)}.")
         phase, path, text = deliveries[what]
         if not self._schema_exists(phase):
             raise ValueError(f"Start phase {phase} first: quest.start({phase})")
+        if what == "coupons" and not self.spark.catalog.tableExists(f"{self.catalog}.{self.schema(2)}.bronze_loyalty"):
+            raise ValueError("Load the first file into bronze_loyalty before you ask for the next one.")
         self._put(phase, path, text)
         print(f"A new file arrived: {path}")
 
@@ -676,10 +712,10 @@ class Quest:
         return Result(state == "COMPLETED")
 
     # ---- jobs (phase 6)
-    def _job(self):
-        found = list(self.client.jobs.list(name=JOB_NAME))
-        need(found, f"There is no job called `{JOB_NAME}`.")
-        need(len(found) == 1, f"There are {len(found)} jobs called `{JOB_NAME}`. Delete the extra ones in Jobs & Pipelines.")
+    def _job(self, name=JOB_NAME):
+        found = list(self.client.jobs.list(name=name))
+        need(found, f"There is no job called `{name}`.")
+        need(len(found) == 1, f"There are {len(found)} jobs called `{name}`. Delete the extra ones in Jobs & Pipelines.")
         return self.client.jobs.get(found[0].job_id)
 
     # ---- missions
@@ -740,15 +776,17 @@ class Quest:
                 text = text.replace(token, value(phase))
         return text
 
-    def play_solution(self, mission):
+    def play_solution(self, mission, rebuilding=False):
         """Run the reference solution (used to rebuild a phase and by the autoplay test)."""
         text = self.solution(mission)
+        if rebuilding and "replay" in MISSIONS[mission]:
+            text = self._fill(mission, dedent(MISSIONS[mission]["replay"]).strip())
         if text.startswith("%sql"):
             for statement in text[4:].split(";"):
                 if statement.strip():
                     self.sql(statement.strip())
         else:
-            names = {"spark": self.spark, "quest": self}
+            names = {"spark": self.spark, "quest": self, "_file": LOYALTY["week_2"]}
             if "dbutils" in text:
                 names["dbutils"] = self._dbutils()
             exec(compile(text, f"mission {mission}", "exec"), names)
@@ -947,7 +985,7 @@ class Quest:
         names = [GAME_SCHEMA] + [self.schema(p) for p in PHASES]
         if not confirm:
             print("This permanently deletes these schemas and everything in them, including your save:\n  "
-                  + "\n  ".join(names) + "\n\nIt also deletes the pipeline, the job and the workspace folders of phases 5, 6 and 8."
+                  + "\n  ".join(names) + "\n\nIt also deletes the pipeline, the jobs and the workspace folders of phases 5, 6, 8 and 11."
                   "\n\nTo go ahead, run quest.uninstall(confirm=True)")
             return
         for phase, info in PHASES.items():
@@ -977,6 +1015,7 @@ def setup_2(q):
         chunk = EVENTS[part * 15:(part + 1) * 15]
         q._put(2, f"events/events_{part + 1}.json", "".join(json.dumps(e) + "\n" for e in chunk))
     q._put(2, "returns/returns.csv", RETURNS_CSV)
+    q._put(2, "loyalty/week_1.csv", LOYALTY["week_1"])
 
 
 def _schema(q, phase):
@@ -1104,6 +1143,21 @@ def setup_10(q):
     _give(q, 10, "causes", "cause STRING, meaning STRING", CAUSES)
     _give(q, 10, "cases", "case_id INT, symptom STRING", CASES)
     _give(q, 10, "treatments", "treatment STRING, meaning STRING", TREATMENTS)
+
+
+def setup_11(q):
+    _schema(q, 11)
+    _give(q, 11, "arrivals", "day STRING, order_id INT, region STRING, amount DOUBLE", ARRIVALS)
+    q.sql(f"CREATE TABLE IF NOT EXISTS {q.full(11, 'reports')} (region STRING, total DOUBLE)")
+    q.client.workspace.mkdirs(q.folder(11))
+    for name, text in SMART_NOTEBOOKS.items():
+        q._upload_notebook(f"{q.folder(11)}/{name}", text.format(schema=f"{q.catalog}.{q.schema(11)}"), "PYTHON")
+
+
+def clear_11(q):
+    for job in list(q.client.jobs.list(name=SMART_JOB)):
+        q.client.jobs.delete(job_id=job.job_id)
+    _delete_folder(q, 11)
 
 
 # ---------------------------------------------------------------- checks
@@ -1251,6 +1305,20 @@ def check_2_6(q):
     need(n == RETURN_ROWS, f"I expected {RETURN_ROWS} rows and found {n}. Bad rows must be kept, not dropped.")
     got = sorted(int(r[0]) for r in df.where("_rescued_data IS NOT NULL").select("return_id").collect())
     need(got == sorted(BAD_RETURNS), f"Rescued rows should be returns {sorted(BAD_RETURNS)}. I found {got}.")
+
+
+def check_2_7(q):
+    df = q._table(2, "bronze_loyalty")
+    first, second = (text.strip().count("\n") for text in LOYALTY.values())
+    need("STREAMING UPDATE" in q._operations(2, "bronze_loyalty"), "The table was not written by a stream. Use Auto Loader (format `cloudFiles`).")
+    arrived = os.path.exists(f"{q.landing(2)}/loyalty/week_2.csv")
+    need(arrived, "The first file is in. Now run quest.deliver(\"coupons\") and load again.")
+    n = df.count()
+    need("coupon" in df.columns, "The new column is not in the table yet. Did the load stop with an error about an unknown field? "
+         "That is Auto Loader learning the column. Run the same cell once more.")
+    need(n == first + second, f"I expected {first + second} rows and found {n}."
+         + (" Some were loaded twice." if n > first + second else " The second file is not in yet. Run the load again."))
+    need(df.where("coupon IS NOT NULL").count() > 0, "The column `coupon` is there, but it is empty.")
 
 
 def _whole(df, *names):
@@ -1578,6 +1646,92 @@ def check_6_6(q):
          "Right time. Now pause the schedule, so the game does not use your free quota every night.")
 
 
+def _smart_tasks(q):
+    return {t.task_key: t for t in q._job(SMART_JOB).settings.tasks or []}
+
+
+def _runs_notebook(q, task, name):
+    need(task.notebook_task and task.notebook_task.notebook_path.endswith(f"{q.schema(11)}/{name}"),
+         f"The task `{task.task_key}` should run the notebook {name}, in the phase folder.")
+
+
+def _waits(task, key):
+    return next((d for d in task.depends_on or [] if d.task_key == key), None)
+
+
+def check_11_1(q):
+    job = q._job(SMART_JOB)
+    default = {p.name: p.default for p in job.settings.parameters or []}
+    need("day" in default, "The job has no parameter called `day`. It belongs to the job, not to the task.")
+    need(default["day"] == "day_1", f"The default of `day` is '{default['day']}'. It should be day_1.")
+    tasks = _smart_tasks(q)
+    need("count_new" in tasks, "The job has no task called `count_new`.")
+    _runs_notebook(q, tasks["count_new"], "count_new")
+
+
+def check_11_2(q):
+    check_11_1(q)
+    tasks = _smart_tasks(q)
+    need("any_new" in tasks and tasks["any_new"].condition_task, "The job has no If/else task called `any_new`.")
+    need(_waits(tasks["any_new"], "count_new"), "`any_new` does not wait for `count_new`, so there is no number to look at.")
+    condition = tasks["any_new"].condition_task
+    need("tasks.count_new.values.new_rows" in condition.left.replace(" ", ""),
+         f"The left side of the condition is `{condition.left}`. It should read the task value new_rows of count_new.")
+    need((condition.op.value, condition.right.strip()) in (("GREATER_THAN", "0"), ("GREATER_THAN_OR_EQUAL", "1"), ("NOT_EQUAL", "0")),
+         f"The condition is `{condition.op.value} {condition.right}`. It should be true when there is at least one new row.")
+    need("load_orders" in tasks, "The job has no task called `load_orders`.")
+    _runs_notebook(q, tasks["load_orders"], "load_orders")
+    after = _waits(tasks["load_orders"], "any_new")
+    need(after, "`load_orders` does not wait for `any_new`.")
+    need(after.outcome == "true", "`load_orders` waits for `any_new`, but it should run only when the answer is true.")
+
+
+def check_11_3(q):
+    check_11_2(q)
+    tasks = _smart_tasks(q)
+    need("each_region" in tasks and tasks["each_region"].for_each_task, "The job has no For each task called `each_region`.")
+    need(_waits(tasks["each_region"], "load_orders"), "`each_region` does not wait for `load_orders`.")
+    loop = tasks["each_region"].for_each_task
+    need("tasks.count_new.values.regions" in loop.inputs.replace(" ", ""),
+         f"The inputs are `{loop.inputs}`. Read them from the task value regions of count_new, so that a new region needs no change.")
+    _runs_notebook(q, loop.task, "region_report")
+    given = (loop.task.notebook_task.base_parameters or {}).get("region", "")
+    need(given.replace(" ", "") == "{{input}}", "The notebook does not receive its region. Give it a parameter `region` with the value {{input}}.")
+    need((loop.concurrency or 1) >= 2, "It works, but one region at a time. Let at least two run together.")
+
+
+def check_11_4(q):
+    check_11_3(q)
+    tasks = _smart_tasks(q)
+    need("clean_up" in tasks, "The job has no task called `clean_up`.")
+    _runs_notebook(q, tasks["clean_up"], "clean_up")
+    need(_waits(tasks["clean_up"], "each_region"), "`clean_up` does not wait for `each_region`.")
+    rule = tasks["clean_up"].run_if
+    need(rule and rule.value == "ALL_DONE", "If a report fails, `clean_up` will not run. Change its Run if.")
+
+
+def check_11_5(q):
+    check_11_4(q)
+    results = []
+    for r in list(q.client.jobs.list_runs(job_id=q._job(SMART_JOB).job_id))[:10]:
+        run = q.client.jobs.get_run(r.run_id)
+        results.append({t.task_key: t.state.result_state.value if t.state and t.state.result_state else None for t in run.tasks or []})
+    need(results, "The job has never run.")
+    need(any(all(r.get(k) == "SUCCESS" for k in ("load_orders", "each_region", "clean_up")) for r in results),
+         "I did not find a run in which everything worked. Run it with day_1, and wait for the end.")
+    need(any(r.get("count_new") == "SUCCESS" and r.get("load_orders") == "EXCLUDED" for r in results),
+         "The busy day worked. Now run it with day_2, when nothing arrived, and wait for the end.")
+
+
+def check_11_6(q):
+    trigger = q._job(SMART_JOB).settings.trigger
+    need(trigger and trigger.table_update, "The job has no table update trigger.")
+    names = trigger.table_update.table_names or []
+    need(any(n.replace("`", "").endswith(f"{q.schema(11)}.arrivals") for n in names), f"The trigger looks at {', '.join(names) or 'no table'}. It should look at `arrivals`.")
+    need(trigger.pause_status and trigger.pause_status.value == "PAUSED", "Right trigger. Now pause it, so the game does not use your free quota.")
+    check_11_4(q)
+
+
 def check_8_1(q):
     ok, output = run_pytest({"discounts.py": q._read(8, "discounts.py"), "test_hidden.py": HIDDEN_TESTS})
     failed = re.findall(r"^(?:FAILED|ERROR) \S*?(?:::(\w+))?(?:\[.*?\])?(?: |$)", output, re.M)
@@ -1853,8 +2007,49 @@ targets:
 """
 
 
-def M(title, check, hints, solution, lesson):
-    return dict(title=title, check=check, hints=hints, solution=solution, lesson=lesson)
+COUNT = """count_new = jobs.Task(task_key="count_new", notebook_task=jobs.NotebookTask(notebook_path="<FOLDER>/count_new"))
+"""
+CONDITION = """any_new = jobs.Task(
+    task_key="any_new", depends_on=[jobs.TaskDependency(task_key="count_new")],
+    condition_task=jobs.ConditionTask(left="{{tasks.count_new.values.new_rows}}", op=jobs.ConditionTaskOp.GREATER_THAN, right="0"))
+load_orders = jobs.Task(
+    task_key="load_orders", depends_on=[jobs.TaskDependency(task_key="any_new", outcome="true")],
+    notebook_task=jobs.NotebookTask(notebook_path="<FOLDER>/load_orders"))
+"""
+LOOP = """one_region = jobs.Task(
+    task_key="one_region",
+    notebook_task=jobs.NotebookTask(notebook_path="<FOLDER>/region_report", base_parameters={"region": "{{input}}"}))
+each_region = jobs.Task(
+    task_key="each_region", depends_on=[jobs.TaskDependency(task_key="load_orders")],
+    for_each_task=jobs.ForEachTask(inputs="{{tasks.count_new.values.regions}}", concurrency=2, task=one_region))
+"""
+CLEAN = """clean_up = jobs.Task(
+    task_key="clean_up", depends_on=[jobs.TaskDependency(task_key="each_region")], run_if=jobs.RunIf.ALL_DONE,
+    notebook_task=jobs.NotebookTask(notebook_path="<FOLDER>/clean_up"))
+"""
+FIND_SMART = 'job_id = next(iter(w.jobs.list(name="horizon_quest_smart"))).job_id\n'
+
+
+def _smart_update(tasks):
+    return FIND_SMART + f"w.jobs.update(job_id=job_id, new_settings=jobs.JobSettings(tasks=[{tasks}]))\n"
+
+
+LOYALTY_LOAD = """(spark.readStream.format("cloudFiles")
+        .option("cloudFiles.format", "csv")
+        .option("cloudFiles.inferColumnTypes", "true")
+        .option("cloudFiles.schemaLocation", "<LANDING>/_state/loyalty_schema")
+        .load("<LANDING>/loyalty")
+        .writeStream
+        .option("checkpointLocation", "<LANDING>/_state/loyalty_checkpoint")
+        .option("mergeSchema", "true")
+        .trigger(availableNow=True)
+        .toTable("bronze_loyalty")
+        .awaitTermination())
+"""
+
+
+def M(title, check, hints, solution, lesson, **extra):
+    return dict(title=title, check=check, hints=hints, solution=solution, lesson=lesson, **extra)
 
 
 MISSIONS = {
@@ -2037,6 +2232,21 @@ MISSIONS = {
           rescuedDataColumn => '_rescued_data')
         """,
         "Values that do not fit the schema are kept in _rescued_data instead of vanishing silently."),
+    "2.7": M("A column nobody announced", check_2_7,
+        ["Start from your Auto Loader of mission 2.4. Change the format, the folder, the table and the two `_state` paths, and add .option('mergeSchema', 'true') after writeStream.",
+         "Run the load. Then quest.deliver('coupons'). Then the load again: it stops with UNKNOWN_FIELD_EXCEPTION. Then once more: it works."],
+        "def load():\n    " + LOYALTY_LOAD + """
+load()
+quest.deliver("coupons")
+try:
+    load()                      # stops, because it found a new column
+except Exception as e:
+    print("It stopped:", str(e)[:80])
+load()                          # now it knows the column
+""",
+        "It stops on purpose, so that a new column never enters without anybody noticing. In a job with one retry, it would have solved this by itself.",
+        # rebuilding a phase should not end with an error on the screen: both files are there from the start
+        replay='quest._put(2, "loyalty/week_2.csv", _file)\n' + LOYALTY_LOAD),
 
     "3.1": M("One language, please", check_3_1,
         ["lower(trim(product)) tidies the names. try_cast(price AS DOUBLE) turns empty text into NULL.",
@@ -2484,6 +2694,42 @@ newest_first = Window.partitionBy("member_id").orderBy(F.col("visit_date").desc(
         AS answers(case_id, treatment)
         """,
         "A bigger machine hides most of these problems for a while, and sends you the bill."),
+
+    "11.1": M("One job, any day", check_11_1,
+        ["The parameter belongs to the job: Job parameters, on the right side of the screen, or parameters=[...] in Python.",
+         "w.jobs.create(name='horizon_quest_smart', parameters=[jobs.JobParameterDefinition(name='day', default='day_1')], tasks=[count_new])"],
+        SDK + COUNT + 'w.jobs.create(name="horizon_quest_smart", tasks=[count_new],\n'
+        '              parameters=[jobs.JobParameterDefinition(name="day", default="day_1")])\n',
+        "Every notebook of the job can read a job parameter. You choose another value when you start a run, and the job stays the same."),
+    "11.2": M("Is there anything to do?", check_11_2,
+        ["You need two more tasks: any_new, of the type If/else condition, and load_orders, which depends on its true side.",
+         "The left side is {{tasks.count_new.values.new_rows}}, the operator is >, and the right side is 0. In Python, the dependency is jobs.TaskDependency(task_key='any_new', outcome='true')"],
+        SDK + COUNT + CONDITION + _smart_update("count_new, any_new, load_orders"),
+        "On a day without orders, load_orders is Excluded. That is not a failure: the run ends well, and nobody gets a call."),
+    "11.3": M("One task, many regions", check_11_3,
+        ["For each has two parts: the inputs, which are a list, and the task to repeat.",
+         "The inputs are {{tasks.count_new.values.regions}}. The notebook region_report gets the parameter region with the value {{input}}. Set concurrency to 2 or more."],
+        SDK + COUNT + CONDITION + LOOP + _smart_update("count_new, any_new, load_orders, each_region"),
+        "When a fourth region opens, nobody has to touch the job."),
+    "11.4": M("Whatever happens", check_11_4,
+        ["Every task has a rule called Run if. By default, all the tasks before it must have worked.",
+         "Choose All done. In Python: run_if=jobs.RunIf.ALL_DONE"],
+        SDK + COUNT + CONDITION + LOOP + CLEAN + _smart_update("count_new, any_new, load_orders, each_region, clean_up"),
+        "All done is for cleaning up, and At least one failed is for alerts."),
+    "11.5": M("Dress rehearsal", check_11_5,
+        ["Start it twice. On the screen, use the arrow next to Run now, and Run now with different settings.",
+         "w.jobs.run_now(job_id=job_id, job_parameters={'day': 'day_2'})"],
+        "import time\n" + SDK + FIND_SMART + 'for day in ("day_1", "day_2"):\n'
+        '    run_id = w.jobs.run_now(job_id=job_id, job_parameters={"day": day}).run_id\n'
+        + "".join("    " + line + "\n" for line in WAIT.strip().splitlines()),
+        "Look at both runs on the screen, side by side. The same job took two different paths."),
+    "11.6": M("Do not look at the clock", check_11_6,
+        ["This is not a schedule. In Schedules & Triggers, choose Table update.",
+         "jobs.TriggerSettings(pause_status=jobs.PauseStatus.PAUSED, table_update=jobs.TableUpdateTriggerConfiguration(table_names=['<CATALOG>.<SCHEMA>.arrivals']))"],
+        SDK + FIND_SMART + 'trigger = jobs.TriggerSettings(\n    pause_status=jobs.PauseStatus.PAUSED,\n'
+        '    table_update=jobs.TableUpdateTriggerConfiguration(table_names=["<CATALOG>.<SCHEMA>.arrivals"]))\n'
+        "w.jobs.update(job_id=job_id, new_settings=jobs.JobSettings(trigger=trigger))\n",
+        "If the data decides when the work starts, let the data start it. A schedule would be too early or too late."),
 }
 
 PHASES = {
@@ -2498,6 +2744,7 @@ PHASES = {
     8: {"title": "Delivery", "setup": setup_8, "clear": clear_8},
     9: {"title": "Second language", "setup": setup_9},
     10: {"title": "Cold cases", "setup": setup_10},
+    11: {"title": "Crossroads", "setup": setup_11, "clear": clear_11},
 }
 for _n, _info in PHASES.items():
     _info["missions"] = [m for m in MISSIONS if m.startswith(f"{_n}.")]

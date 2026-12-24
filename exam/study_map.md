@@ -17,7 +17,7 @@ Every topic of the [official exam guide](https://www.databricks.com/learn/certif
 |---|---|
 | Batch, streaming and incremental loading | Missions 2.1 to 2.4 |
 | COPY INTO | Missions 2.2 and 2.3 |
-| Auto Loader, schema evolution, and how it finds files | Mission 2.4; notes of phase 2 |
+| Auto Loader, schema evolution, and how it finds files | Missions 2.4 and 2.7; notes of phase 2 |
 | Lakeflow Connect, managed and standard connectors | Notes of phase 2 |
 | Databases with JDBC, and REST APIs | Notes of phase 2 |
 | Choosing between the tools | Notes of phase 2 |
@@ -39,9 +39,9 @@ Every topic of the [official exam guide](https://www.databricks.com/learn/certif
 
 | Topic | Where |
 |---|---|
-| Retries, conditions and loops | Mission 6.5; notes of phase 6 |
-| Kinds of task and dependencies | Missions 6.1 and 6.2; notes of phase 6 |
-| Schedules, file arrival and table update triggers | Mission 6.6; notes of phase 6 |
+| Retries, conditions and loops | Missions 6.5 and 11.2 to 11.4; notes of phase 11 |
+| Kinds of task and dependencies | Missions 6.1, 6.2 and 11.2; notes of phase 6 |
+| Schedules, file arrival and table update triggers | Missions 6.6 and 11.6; notes of phase 6 |
 | Clock or data: which trigger to choose | Notes of phase 6 |
 
 ## CI/CD (10%)
