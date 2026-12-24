@@ -6,6 +6,8 @@ import base64
 import json
 import os
 import re
+import shutil
+from pathlib import Path
 from types import SimpleNamespace as Obj
 
 from databricks.sdk.errors import NotFound, ResourceConflict
@@ -24,6 +26,8 @@ class FakeClient:
         self.owners = {}
         self.notebooks, self.pipes, self.job_list, self.run_list = {}, {}, {}, {}
         self.current_user = Obj(me=lambda: Obj(user_name="ana@example.com"))
+        self.dbutils = Obj(fs=Obj(mkdirs=lambda p: os.makedirs(p, exist_ok=True), cp=shutil.copyfile, mv=shutil.move,
+                                  ls=lambda p: [Obj(name=f.name, size=f.stat().st_size) for f in Path(p).iterdir()]))
         self.workspace = Obj(mkdirs=self.folders.add, import_=self.upload, delete=self.delete_folder)
         self.pipelines = Obj(list_pipelines=lambda filter: list(self.pipes.values()), create=self.create_pipeline,
                              delete=self.delete_pipeline, start_update=self.start_update,

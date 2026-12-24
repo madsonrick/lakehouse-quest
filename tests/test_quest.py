@@ -184,6 +184,61 @@ def test_job_traps(quest):
     assert not quest.check("6.4")                                           # a new run is not a repair
 
 
+def test_file_traps(quest):
+    quest.start(1)
+    solve(quest, "1.1", "1.2", "1.3")
+    folder = quest.landing(1)
+    os.makedirs(f"{folder}/backup")
+    shutil.move(f"{folder}/stores.csv", f"{folder}/backup/stores.csv")
+    assert not quest.check("1.7")                                           # moved, not copied
+    solve(quest, "1.3", "1.7")
+
+
+def test_pyspark_traps(quest):
+    from pyspark.sql import functions as F
+    s = quest.spark
+    quest.start(9)
+
+    def save(df, name):
+        df.write.mode("overwrite").saveAsTable(name)
+
+    solve(quest, "9.2")
+    save(s.table("signups").dropDuplicates(["member_id", "full_name"]).withColumn("points", F.lit(0)), "members")
+    assert not quest.check("9.3")                                           # duplicates removed before cleaning
+    north = s.table("visits_north").withColumn("coupon", F.lit(None).cast("string"))
+    save(north.withColumn("region", F.lit("north")).union(s.table("visits_south").withColumn("region", F.lit("south"))), "visits")
+    assert not quest.check("9.4")                                           # by position: the ids change places
+    solve(quest, "9.3", "9.4")
+    visits = s.table("visits")
+    save(visits.join(s.table("members"), "member_id", "left_semi"), "unknown_visits")
+    assert not quest.check("9.5")
+    save(visits.groupBy("region").agg(F.count("*").alias("visits"), F.count("member_id").alias("members"),
+                                      F.avg("spent").alias("average_spent")), "region_report")
+    assert not quest.check("9.6")
+    save(visits.groupBy("member_id").agg(F.max("visit_date").alias("visit_date"), F.max("spent").alias("spent")), "last_visits")
+    assert not quest.check("9.7")                                           # the largest amount, not the last one
+
+
+def test_cold_case_traps(quest):
+    s = quest.spark
+    quest.start(10)
+    for stage in (1, 3, 4, "'two'"):
+        s.sql(f"CREATE OR REPLACE TABLE skewed_stage AS SELECT {stage} AS stage_id")
+        assert not quest.check("10.1")
+    for stage in (1, 2, 4):
+        s.sql(f"CREATE OR REPLACE TABLE spilling_stage AS SELECT {stage} AS stage_id")
+        assert not quest.check("10.2")
+    s.sql("CREATE OR REPLACE TABLE broadcast_list AS SELECT join_id, right_table AS small_table FROM joins WHERE right_mb <= 10")
+    assert not quest.check("10.3")                                          # the small one can be on the left
+    for task, day in (("load_files", "2026-03-01"), ("report", "2026-03-05"), ("join_customers", "2026-03-13")):
+        s.sql(f"CREATE OR REPLACE TABLE slowdown AS SELECT '{task}' AS task_key, DATE'{day}' AS since")
+        assert not quest.check("10.4")
+    s.sql("CREATE OR REPLACE TABLE prescriptions AS SELECT case_id, 'bigger_warehouse' AS treatment FROM cases")
+    assert not quest.check("10.6")
+    s.sql("CREATE OR REPLACE TABLE prescriptions AS SELECT case_id, 'magic' AS treatment FROM cases")
+    assert not quest.check("10.6")
+
+
 def test_weak_tests_are_caught(quest):
     quest.start(8)
     solve(quest, "8.1")
@@ -265,7 +320,7 @@ def test_exam_time_is_up(quest, capsys):
 
 
 def test_quiz(quest, capsys):
-    for phase in range(1, 9):
+    for phase in list(engine.PHASES)[1:]:
         quest.quiz(phase)
         quest.answer(" ".join(right_letters(quest)))
         assert "RESULT: 5 of 5" in capsys.readouterr().out
@@ -311,7 +366,7 @@ def test_every_mission_has_a_short_lesson(mission):
     assert 20 <= len(re.findall(r"[A-Za-z']+", prose)) <= 130, "too short or too long"
     for code in blocks(text, "python"):
         compile(code, mission, "exec")
-    built = set(re.findall(r"(?:TABLE|VIEW|INTO|toTable\(\")\s*(?:IF NOT EXISTS )?(\w+)", engine.MISSIONS[mission]["solution"])) - {"IF"}
+    built = set(re.findall(r"(?:TABLE|VIEW|INTO|(?:toTable|saveAsTable)\(\")\s*(?:IF NOT EXISTS )?(\w+)", engine.MISSIONS[mission]["solution"])) - {"IF"}
     for name in {n for n in built if "_" in n and n not in ("price_updates",)}:
         assert name not in text, f"the example uses {name}, which is the answer"
 
@@ -323,8 +378,8 @@ def test_notes_and_study_map():
             assert note.strip().startswith("### ") and len(re.findall(r"[A-Za-z']+", note)) < 260, (phase, note[:40])
             for code in blocks(note, "python"):
                 compile(code, "note", "exec")
-    where = " ".join(w for _, topics in lessons.STUDY_MAP for _, w in topics)
-    assert {m for m in re.findall(r"\d\.\d", where)} <= set(engine.MISSIONS)
+    where = " " + " ".join(w for _, topics in lessons.STUDY_MAP for _, w in topics)
+    assert {m for m in re.findall(r"\d+\.\d", where)} <= set(engine.MISSIONS)
     assert len(lessons.STUDY_MAP) == len(engine.bank().SECTIONS)
 
 

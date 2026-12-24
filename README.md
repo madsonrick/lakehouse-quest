@@ -18,7 +18,7 @@ I made this because I find it hard to stay focused on long video courses, and be
 
 So here:
 
-- **You write the code.** There are no multiple-choice questions and no buttons to click.
+- **You write the code.** The missions have no multiple-choice questions and no buttons to click.
 - **You see why it matters.** Each mission starts with a problem, not with a command to memorise.
 - **You learn one idea at a time.** Before each mission there is a short explanation, about a minute long, with an example.
 - **You can be wrong safely.** The game tells you what is off, and any phase can be reset.
@@ -69,6 +69,8 @@ Each mission is worth up to three stars. There are three hints: the first is fre
 | 0 to 2 | `SELECT`, `WHERE`, `CREATE TABLE` | A little, in two missions: writing a file and Auto Loader |
 | 3 to 5 | `JOIN` (inner and left) and `GROUP BY` | None |
 | 6 to 8 | Same as before | Functions and simple scripts, in phases 6 and 8 |
+| 9 | Same as before | You will write PySpark. Phase 3 first helps a lot |
+| 10 | `GROUP BY` | None |
 
 You do not need to know window functions, `MERGE`, nested data or anything specific to Databricks. That is what the game is for, and the hints show you how.
 
@@ -77,7 +79,7 @@ You do not need to know window functions, `MERGE`, nested data or anything speci
 | Phase | What happens | What you practise | Status |
 |---|---|---|---|
 | 0. Boarding | You sign in, open a locked door and find out where you are | How the game works, catalogs and schemas, saves | Playable |
-| 1. Territory | You give the store data a proper home | Schemas, volumes, tables, comments, views | Playable |
+| 1. Territory | You give the store data a proper home | Schemas, volumes, files, tables, comments, views | Playable |
 | 2. Ingestion | Files pile up, and none of them are clean | `read_files`, `COPY INTO`, Auto Loader, nested JSON, rescued data | Playable |
 | 3. Transformation | The numbers do not add up | Cleaning, joins, window functions, `MERGE` | Playable |
 | 4. Time machine | Somebody broke a table | Delta history, restore, optimization | Playable |
@@ -85,8 +87,10 @@ You do not need to know window functions, `MERGE`, nested data or anything speci
 | 6. Autopilot | It has to run while you sleep | Jobs, dependencies, repairing failures | Playable |
 | 7. The vault | Not everyone should see everything | Permissions, column masks, row filters | Playable |
 | 8. Delivery | Your work goes to production | Tests and bundles | Playable |
+| 9. Second language | You inherit a team that only speaks Python | PySpark: cleaning, joins, unions, windows | In testing |
+| 10. Cold cases | Six problems that nobody solved | Skew, spill, broadcast, slow jobs, clusters that do not start | In testing |
 
-All phases were tested from start to finish on Free Edition.
+Phases 0 to 8 were tested from start to finish on Free Edition, except mission 1.7, which is new. *In testing* means that a phase works in the automatic tests, on local Spark, but has not been played on Databricks yet.
 
 This is an early version. If something breaks or a mission is confusing, please [open an issue](https://github.com/madsonrick/lakehouse-quest/issues).
 
@@ -96,7 +100,7 @@ Open `exam/practice_exam` at any time. You do not need to finish the game first.
 
 - **Practice exam:** 45 multiple-choice questions in 90 minutes, with the sections and weights of the real one. At the end you see your score in each section, what to review, and an explanation of every mistake. Each exam picks 45 out of 135 questions, so the first three do not repeat any. After that, the ones you got wrong come back first.
 - **For the exam:** near the end of each phase, short comparisons of what the exam asks and the missions do not show: which compute to use, which trigger, how to read the Spark UI, and so on.
-- **Quizzes:** five questions at the end of each phase, from 1 to 8.
+- **Quizzes:** five questions at the end of each phase, except phase 0.
 - **[Study map](exam/study_map.md):** every topic of the exam guide, and where the game explains it.
 
 All questions were written for this game, from the topics in the [official exam guide](https://www.databricks.com/learn/certification/data-engineer-associate). They are **not** real exam questions, this is not an official or complete course, and a good score does not promise that you will pass. Found a mistake in a question? Please [open an issue](https://github.com/madsonrick/lakehouse-quest/issues).

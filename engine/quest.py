@@ -254,6 +254,95 @@ REPORT_TASK = """# Databricks notebook source
 spark.sql("CREATE OR REPLACE TABLE {schema}.nightly_report AS SELECT count(*) AS orders, sum(usd) AS usd FROM {schema}.nightly_sales")
 """
 
+# Phase 9: the sign-up form was sent twice by some people, with other spaces and capitals
+MEMBERS = [(1, "Ana Souza", "2026-01-15", 120), (2, "Bruno Lima", "2026-01-20", None), (3, "Carla Dias", "2026-02-03", 45),
+           (4, "Davi Rocha", "2026-02-11", 300), (5, "Elisa Prado", "2026-02-28", None), (6, "Fabio Nunes", "2026-03-02", 15),
+           (7, "Gina Castro", "2026-03-09", 80), (8, "Hugo Melo", "2026-03-10", 210), (9, "Iara Pinto", "2026-04-01", None),
+           (10, "Joao Reis", "2026-04-12", 60), (11, "Katia Alves", "2026-04-13", 5), (12, "Luis Moura", "2026-04-30", 95)]
+UNREADABLE_POINTS = {2: "", 5: "n/a", 9: "none"}
+
+
+def _signup(member, style):
+    number, name, joined, points = member
+    year, month, day = joined.split("-")
+    label = [name.lower(), f"  {name}", f"{name.upper()} "][style % 3]
+    return str(number), label, f"{day}/{month}/{year}", UNREADABLE_POINTS.get(number, str(points))
+
+
+SIGNUPS = [_signup(m, m[0]) for m in MEMBERS] + [_signup(MEMBERS[i], MEMBERS[i][0] + 1) for i in (1, 6, 10)]
+
+
+def _visit(number, member, day):
+    return number, member, f"2026-{5 + day // 30:02d}-{day % 30 + 1:02d}", 20.0 + number * 37 % 180
+
+
+VISITS_NORTH = [_visit(100 + i, i % 14 + 1, i) for i in range(24)]                    # members 13 and 14 do not exist
+VISITS_SOUTH = [(m, v, d, s, "MAY10" if v % 3 == 0 else None)                         # the columns are in another order
+                for v, m, d, s in (_visit(200 + i, i * 5 % 14 + 1, 30 + i) for i in range(18))]
+ALL_VISITS = {v: (m, d, s, "north") for v, m, d, s in VISITS_NORTH} | {v: (m, d, s, "south") for m, v, d, s, _ in VISITS_SOUTH}
+
+
+# Phase 10: numbers like the ones in the Spark UI, made up for the game
+def _stage_tasks():
+    rows = []
+    for t in range(40):
+        rows.append((1, t, 9 + t % 5, 48 + t % 7, 0))                                 # healthy
+        rows.append((2, t, 412, 6800, 900) if t == 23 else (2, t, 8 + t % 6, 50 + t % 9, 0))      # one task has it all
+        rows.append((3, t, 95 + t % 11, 1900 + t * 3, 650 + t % 40))                  # does not fit in memory
+        rows.append((4, t, 300 + t % 9, 20 + t % 4, 0))                               # slow, but evenly
+    return rows
+
+
+STAGE_TASKS = _stage_tasks()
+JOINS = [(1, "clicks", 84000, "countries", 1), (2, "sales", 52000, "returns", 31000), (3, "stores", 2, "visits", 9700),
+         (4, "payments", 41000, "customers", 5200), (5, "sales", 52000, "products", 8), (6, "coupons", 640, "visits", 9700)]
+BROADCAST_LIMIT_MB = 10
+
+
+def _job_history():
+    rows = []
+    for day in range(1, 21):
+        minutes = {"load_files": 24 + day % 3, "clean": 7 + day % 2, "join_customers": 6 + day % 2 + (46 if day >= 12 else 0),
+                   "report": 41 if day == 5 else 4}
+        rows += [(f"2026-03-{day:02d}", task, m) for task, m in minutes.items()]
+    return rows
+
+
+JOB_HISTORY = _job_history()
+CLUSTER_EVENTS = [
+    ("marketing", 1, "Start requested by ana"),
+    ("marketing", 2, "Asking the cloud provider for 40 machines"),
+    ("marketing", 3, "Refused: this account may use 64 cores in this region, and 60 are already in use"),
+    ("marketing", 4, "Terminated"),
+    ("finance", 1, "Start requested by bruno"),
+    ("finance", 2, "Asking the cloud provider for 4 machines"),
+    ("finance", 3, "4 machines are ready"),
+    ("finance", 4, "Running the init script install_drivers.sh"),
+    ("finance", 5, "The init script ended with exit code 1: package not found"),
+    ("finance", 6, "Terminated"),
+    ("research", 1, "Start requested by carla"),
+    ("research", 2, "Request refused: carla has no permission to use the policy big_machines"),
+]
+CAUSES = [("cloud_limit", "The cloud account has reached its limit of machines"),
+          ("init_script", "A script that runs at the start failed"),
+          ("permission", "The person is not allowed to do this"),
+          ("out_of_memory", "The machines are too small for the work")]
+CLUSTER_CAUSES = {"marketing": "cloud_limit", "finance": "init_script", "research": "permission"}
+CASES = [(1, "A notebook runs toPandas() on 200 million rows. The driver runs out of memory."),
+         (2, "In a join, one task runs for 40 minutes and the other 199 finish in seconds. One customer has most of the rows."),
+         (3, "Every task of a stage spills to disk, by about the same amount."),
+         (4, "Nobody changed the code. Since yesterday, import fails, because a library has a new version."),
+         (5, "A table has 90,000 files of 1 MB each. Every query on it starts slowly."),
+         (6, "A join moves a table of 3 TB between the machines, to meet a table of 5 MB.")]
+TREATMENTS = [("pin_version", "Say exactly which version of the library to install"),
+              ("broadcast", "Send a copy of the small table to every machine"),
+              ("summarise_first", "Do the work in Spark, and bring back only a small result"),
+              ("optimize", "Combine small files into larger ones"),
+              ("split_skew", "Let Adaptive Query Execution split the piece that is too large"),
+              ("more_partitions", "Cut the data into more, smaller pieces"),
+              ("bigger_warehouse", "Buy the largest SQL warehouse there is")]
+PRESCRIPTIONS = {1: "summarise_first", 2: "split_skew", 3: "more_partitions", 4: "pin_version", 5: "optimize", 6: "broadcast"}
+
 # Phase 8
 GOOD_DISCOUNT = """def final_price(price, percent):
     if not 0 <= percent <= 100:
@@ -659,7 +748,18 @@ class Quest:
                 if statement.strip():
                     self.sql(statement.strip())
         else:
-            exec(compile(text, f"mission {mission}", "exec"), {"spark": self.spark, "quest": self})
+            names = {"spark": self.spark, "quest": self}
+            if "dbutils" in text:
+                names["dbutils"] = self._dbutils()
+            exec(compile(text, f"mission {mission}", "exec"), names)
+
+    def _dbutils(self):
+        """The dbutils of the notebook. It exists there, but not in this file."""
+        try:
+            from IPython import get_ipython
+            return get_ipython().user_ns["dbutils"]
+        except (ImportError, AttributeError, KeyError):
+            return self.client.dbutils
 
     # ---- practice exam and quizzes
     def exam(self):
@@ -686,7 +786,7 @@ class Quest:
         """Five questions about a phase. No clock and no stars."""
         ids = [q[0] for q in bank().QUIZ if q[1] == phase]
         if not ids:
-            raise ValueError("There are quizzes for phases 1 to 8, like quest.quiz(3).")
+            raise ValueError(f"There are quizzes for phases 1 to {max(PHASES)}, like quest.quiz(3).")
         if self.state.get("test", {}).get("kind") == "exam":
             print("You have a practice exam in progress. Go back to it with quest.exam(), or end it with quest.finish().")
             return
@@ -988,6 +1088,24 @@ def _delete_folder(q, phase):
         pass
 
 
+def setup_9(q):
+    _schema(q, 9)
+    _give(q, 9, "signups", "member_id STRING, full_name STRING, joined STRING, points STRING", SIGNUPS)
+    _give(q, 9, "visits_north", "visit_id INT, member_id INT, visit_date DATE, spent DOUBLE", VISITS_NORTH)
+    _give(q, 9, "visits_south", "member_id INT, visit_id INT, visit_date DATE, spent DOUBLE, coupon STRING", VISITS_SOUTH)
+
+
+def setup_10(q):
+    _schema(q, 10)
+    _give(q, 10, "stage_tasks", "stage_id INT, task_id INT, seconds INT, shuffle_read_mb INT, spill_disk_mb INT", STAGE_TASKS)
+    _give(q, 10, "joins", "join_id INT, left_table STRING, left_mb INT, right_table STRING, right_mb INT", JOINS)
+    _give(q, 10, "job_history", "run_date DATE, task_key STRING, minutes INT", JOB_HISTORY)
+    _give(q, 10, "cluster_events", "cluster STRING, step INT, message STRING", CLUSTER_EVENTS)
+    _give(q, 10, "causes", "cause STRING, meaning STRING", CAUSES)
+    _give(q, 10, "cases", "case_id INT, symptom STRING", CASES)
+    _give(q, 10, "treatments", "treatment STRING, meaning STRING", TREATMENTS)
+
+
 # ---------------------------------------------------------------- checks
 def check_0_1(q):
     df = q._table(0, "crew")
@@ -1062,6 +1180,16 @@ def check_1_6(q):
     q._columns(df, "city")
     got = sorted(r["city"] for r in df.select("city").collect())
     need(got == ["Curitiba", "Porto Alegre"], f"The view should return only the stores in the south. It returns {got}.")
+
+
+def check_1_7(q):
+    first, copy = f"{q.landing(1)}/stores.csv", f"{q.landing(1)}/backup/stores.csv"
+    need(os.path.exists(copy), f"There is no file at {copy}" if os.path.exists(first) else
+         "`stores.csv` is not in `landing` or in `landing/backup`. Mission 1.3 creates it.")
+    need(os.path.isfile(copy), "`backup/stores.csv` is a folder. The second path of the copy should end with the name of the file.")
+    need(os.path.exists(first), "The backup is there, but the original is gone. You moved it. A backup needs both.")
+    with open(first) as a, open(copy) as b:
+        need(a.read() == b.read(), "The two files are different. Copy it again.")
 
 
 def _sales_rows(df):
@@ -1511,7 +1639,168 @@ def check_8_4(q):
     check_8_3(q)
 
 
+def check_9_1(q):
+    df = q._table(9, "big_visits")
+    q._columns(df, "visit_id", "member_id", "spent")
+    need(len(df.columns) == 3, f"I expected only three columns. I found: {', '.join(df.columns)}.")
+    got = sorted(tuple(r) for r in df.select("visit_id", "member_id", "spent").collect())
+    expected = sorted((v, m, s) for v, m, _, s in VISITS_NORTH if s > 100)
+    need(len(got) == len(expected), f"I expected {len(expected)} visits of more than 100, and found {len(got)} rows.")
+    need(got == expected, "The number of rows is right, but these are not the visits of more than 100.")
+
+
+def check_9_2(q):
+    df = q._table(9, "members_clean")
+    q._columns(df, "member_id", "full_name", "joined", "points")
+    _whole(df, "member_id", "points")
+    kind = dict(df.dtypes)["joined"]
+    need(kind == "date", f"`joined` is {kind}. It should be a DATE.")
+    rows = df.selectExpr("member_id", "full_name", "CAST(joined AS STRING) AS joined", "points").collect()
+    need(len(rows) == len(SIGNUPS), f"I expected all {len(SIGNUPS)} rows and found {len(rows)}. Duplicates are for the next mission.")
+    right = {m[0]: m for m in MEMBERS}
+    for r in rows:
+        need(r["member_id"] in right, f"There is no member {r['member_id']} in `signups`.")
+        _, name, joined, points = right[r["member_id"]]
+        need(r["full_name"] == name, f"Member {r['member_id']}: the name is '{r['full_name']}', I expected '{name}'.")
+        need(r["joined"] == joined, f"Member {r['member_id']}: `joined` is {r['joined']}, I expected {joined}. The day comes first in the form.")
+        need(r["points"] == points, f"Member {r['member_id']}: `points` is {r['points']}, I expected {points}."
+             + (" When it is not a number, leave it NULL for now." if points is None else ""))
+
+
+def check_9_3(q):
+    df = q._table(9, "members")
+    q._columns(df, "member_id", "full_name", "joined", "points")
+    rows = df.select("member_id", "full_name", "points").collect()
+    need(len(rows) == len(MEMBERS), f"I expected {len(MEMBERS)} members, one row each, and found {len(rows)} rows."
+         + (" Did you start from `members_clean`? In `signups`, the repeated rows are not equal." if len(rows) > len(MEMBERS) else ""))
+    need(all(r["points"] is not None for r in rows), "Some `points` are still NULL. They should be 0.")
+    got, expected = sorted(tuple(r) for r in rows), sorted((n, name, p or 0) for n, name, _, p in MEMBERS)
+    need(got == expected, "One row per member, but some values changed. Only the NULL points should be different.")
+
+
+def check_9_4(q):
+    df = q._table(9, "visits")
+    q._columns(df, "visit_id", "member_id", "visit_date", "spent", "coupon", "region")
+    rows = {r["visit_id"]: (r["member_id"], r["region"], r["spent"]) for r in df.collect()}
+    need(None not in rows, "Some visits have no `visit_id`.")
+    need(not any(v < 100 for v in rows), "Some visits have the number of a member as their `visit_id`. "
+         "The two tables have the same columns in a different order, and `union` only looks at the order.")
+    need(df.count() == len(ALL_VISITS) == len(rows), f"I expected {len(ALL_VISITS)} rows and found {df.count()}.")
+    need({r[1] for r in rows.values()} == {"north", "south"}, "`region` should be 'north' or 'south'.")
+    need(rows == {v: (m, r, s) for v, (m, _, s, r) in ALL_VISITS.items()}, "All the visits are there, but some are in the wrong region or have other values.")
+    need(df.where("coupon IS NOT NULL").count() == sum(r[4] is not None for r in VISITS_SOUTH), "The coupons of the south were lost on the way.")
+
+
+def _last_visits():
+    last = {}
+    for number, (member, date, spent, _) in ALL_VISITS.items():
+        last[member] = max(last.get(member, ("",)), (date, number, spent))
+    return last
+
+
+def check_9_5(q):
+    df = q._table(9, "unknown_visits")
+    q._columns(df, "visit_id", "member_id")
+    known = {m[0] for m in MEMBERS}
+    got = sorted(tuple(r) for r in df.select("visit_id", "member_id").collect())
+    expected = sorted((v, r[0]) for v, r in ALL_VISITS.items() if r[0] not in known)
+    need(not any(m in known for _, m in got), "Some of these visits belong to people who are in `members`. I want the ones that do not match.")
+    need(got == expected, f"I expected {len(expected)} visits without a member and found {len(got)}.")
+
+
+def check_9_6(q):
+    df = q._table(9, "region_report")
+    q._columns(df, "region", "visits", "members", "average_spent")
+    got = {r["region"]: r for r in df.collect()}
+    need(set(got) == {"north", "south"} and df.count() == 2, "I expected two rows, one for each region.")
+    for region, r in got.items():
+        mine = [v for v in ALL_VISITS.values() if v[3] == region]
+        need(r["visits"] == len(mine), f"{region}: {r['visits']} visits, I expected {len(mine)}.")
+        people = len({v[0] for v in mine})
+        need(r["members"] == people, f"{region}: {r['members']} members, I expected {people}. Someone who came twice is still one person.")
+        average = round(sum(v[2] for v in mine) / len(mine), 2)
+        need(r["average_spent"] is not None and abs(float(r["average_spent"]) - average) < 0.006, f"{region}: the average is {r['average_spent']}, I expected {average}.")
+
+
+def check_9_7(q):
+    df = q._table(9, "last_visits")
+    q._columns(df, "member_id", "visit_date", "spent")
+    rows = df.selectExpr("member_id", "CAST(visit_date AS STRING) AS d", "spent").collect()
+    expected = _last_visits()
+    need(len(rows) == len(expected), f"I expected {len(expected)} rows, one for each member_id in `visits`, and found {len(rows)}.")
+    unknown = [r[0] for r in rows if r[0] not in expected]
+    need(not unknown, f"There is no member {unknown[0] if unknown else ''} in `visits`.")
+    wrong = [r[0] for r in rows if (r[1], r[2]) != (expected[r[0]][0], expected[r[0]][2])]
+    need(not wrong, f"One row each, but member {wrong[0] if wrong else ''} has another visit that is more recent.")
+
+
+def _one(q, name, column):
+    df = q._table(10, name)
+    q._columns(df, column)
+    rows = [r[0] for r in df.select(column).collect()]
+    need(len(rows) == 1, f"I expected one row in `{name}` and found {len(rows)}.")
+    return rows[0]
+
+
+def check_10_1(q):
+    stage = str(_one(q, "skewed_stage", "stage_id"))
+    need(stage != "4", "Stage 4 is slow, but all its tasks take about the same time. That is not skew.")
+    need(stage != "3", "In stage 3, all the tasks have about the same amount of work. That is not skew.")
+    need(stage == "2", f"Stage {stage}? Look again: in which stage is the slowest task far from the others?")
+
+
+def check_10_2(q):
+    stage = str(_one(q, "spilling_stage", "stage_id"))
+    need(stage != "2", "In stage 2, only one task spills, because it has most of the data. That is the skew of the last mission.")
+    need(stage == "3", f"Stage {stage} does not spill to disk.")
+
+
+def check_10_3(q):
+    df = q._table(10, "broadcast_list")
+    q._columns(df, "join_id", "small_table")
+    got = {r["join_id"]: r["small_table"] for r in df.collect()}
+    expected = {j: l if lm < rm else r for j, l, lm, r, rm in JOINS if min(lm, rm) <= BROADCAST_LIMIT_MB}
+    extra, missing = sorted(set(got) - set(expected)), sorted(set(expected) - set(got))
+    need(not extra, f"In join {extra[0] if extra else ''}, neither table is under the limit of {BROADCAST_LIMIT_MB} MB.")
+    need(not missing, f"I expected {len(expected)} joins and found {len(got)}. The small table can be on either side.")
+    wrong = [j for j in got if got[j] != expected[j]]
+    need(not wrong and df.count() == len(expected), f"Join {wrong[0] if wrong else ''}: copy the small table, not the large one.")
+
+
+def check_10_4(q):
+    df = q._table(10, "slowdown")
+    q._columns(df, "task_key", "since")
+    rows = [(r[0], str(r[1])[:10]) for r in df.select("task_key", "since").collect()]
+    need(len(rows) == 1, f"I expected one row and found {len(rows)}.")
+    task, since = rows[0]
+    need(task != "load_files", "`load_files` takes the longest, but it always did. What changed?")
+    need(task != "report", "`report` had one bad day, and was fine the next. What changed, and stayed?")
+    need(task == "join_customers", f"`{task}` takes the same time as before.")
+    need(since == "2026-03-12", f"Right task. But was {since} the first slow day?")
+
+
+def _matches(q, name, key, value, expected, allowed):
+    df = q._table(10, name)
+    q._columns(df, key, value)
+    rows = df.select(key, value).collect()
+    got = {r[0]: r[1] for r in rows}
+    need(set(got) == set(expected) and len(rows) == len(expected), f"I expected {len(expected)} rows, one for each `{key}`, and found {len(rows)}.")
+    unknown = sorted({str(v) for v in got.values()} - {a[0] for a in allowed})
+    need(not unknown, f"I do not know '{unknown[0] if unknown else ''}'. Use one of: {', '.join(a[0] for a in allowed)}.")
+    right = sum(got[k] == v for k, v in expected.items())
+    need(right == len(expected), f"{right} of {len(expected)} are right.")
+
+
+def check_10_5(q):
+    _matches(q, "cluster_causes", "cluster", "cause", CLUSTER_CAUSES, CAUSES)
+
+
+def check_10_6(q):
+    _matches(q, "prescriptions", "case_id", "treatment", PRESCRIPTIONS, TREATMENTS)
+
+
 # ---------------------------------------------------------------- missions
+PYSPARK = "from pyspark.sql import functions as F\n"
 BRONZE = """CREATE OR REFRESH STREAMING TABLE bronze_orders AS
 SELECT * FROM STREAM read_files('<LANDING>/orders', format => 'csv', header => true);
 """
@@ -1665,6 +1954,14 @@ MISSIONS = {
         SELECT * FROM stores WHERE region = 'south'
         """,
         "Temporary views live in your session. Permanent views live in Unity Catalog."),
+    "1.7": M("Before somebody cleans up", check_1_7,
+        ["dbutils.fs.cp(from, to) copies a file. Run it in a Python cell.",
+         "The second path is '<LANDING>/backup/stores.csv'. Make the folder first, with dbutils.fs.mkdirs."],
+        """
+        dbutils.fs.mkdirs("<LANDING>/backup")
+        dbutils.fs.cp("<LANDING>/stores.csv", "<LANDING>/backup/stores.csv")
+        """,
+        "In SQL, LIST '/Volumes/...' shows the files of a folder. To copy or move, use dbutils.fs."),
 
     "2.1": M("Load it all, even the mess", check_2_1,
         ["read_files('path', format => 'csv', header => true) can be queried like a table.",
@@ -2037,6 +2334,156 @@ resources:
             environment_version: "2"
 """ + "\'\'\'\nwith open(\"<FOLDER>/databricks.yml\", \"w\") as f:\n    f.write(code)\n",
         "Now the job lives in Git next to the code. Changing it means a pull request, not a click nobody remembers."),
+
+    "9.1": M("Same question, other words", check_9_1,
+        ["spark.table('visits_north') gives you a DataFrame. Then use filter and select, one after the other.",
+         "filter('spent > 100') accepts the condition as text. End with .write.mode('overwrite').saveAsTable('big_visits')"],
+        """
+        (spark.table("visits_north")
+            .filter("spent > 100")
+            .select("visit_id", "member_id", "spent")
+            .write.mode("overwrite").saveAsTable("big_visits"))
+        """,
+        "SQL and PySpark end up as the same plan. Neither is faster, so use the one your team reads more easily."),
+    "9.2": M("Handwriting", check_9_2,
+        ["Use withColumn once for each column. For the names, F.initcap(F.trim(...)) removes the spaces and fixes the capitals.",
+         "F.to_date(F.col('joined'), 'dd/MM/yyyy') reads the date. For points, F.expr('try_cast(points AS INT)') gives NULL when it is not a number."],
+        PYSPARK + """
+(spark.table("signups")
+    .withColumn("member_id", F.col("member_id").cast("int"))
+    .withColumn("full_name", F.initcap(F.trim("full_name")))
+    .withColumn("joined", F.to_date("joined", "dd/MM/yyyy"))
+    .withColumn("points", F.expr("try_cast(points AS INT)"))
+    .write.mode("overwrite").saveAsTable("members_clean"))
+""",
+        "withColumn with a name that exists replaces the column. With a new name, it adds one."),
+    "9.3": M("Signed up twice", check_9_3,
+        ["dropDuplicates takes a list with the columns that identify a row.",
+         "dropDuplicates(['member_id']) keeps one row for each member. Then fillna({'points': 0})."],
+        """
+        (spark.table("members_clean")
+            .dropDuplicates(["member_id"])
+            .fillna({"points": 0})
+            .write.mode("overwrite").saveAsTable("members"))
+        """,
+        "Clean first, then remove duplicates. In the raw table, 'ana' and ' ANA ' are two different people."),
+    "9.4": M("Two shops, one table", check_9_4,
+        ["Add the region to each table first, with withColumn('region', F.lit('north')). Then put one under the other, by name.",
+         "north.unionByName(south, allowMissingColumns=True) fills the missing coupon with NULL."],
+        PYSPARK + """
+north = spark.table("visits_north").withColumn("region", F.lit("north"))
+south = spark.table("visits_south").withColumn("region", F.lit("south"))
+(north.unionByName(south, allowMissingColumns=True)
+    .write.mode("overwrite").saveAsTable("visits"))
+""",
+        "union puts the first column under the first column, whatever their names are. No error, just wrong data."),
+    "9.5": M("Who are these people?", check_9_5,
+        ["There is a kind of join that keeps only the rows with no match.",
+         "visits.join(members, 'member_id', 'left_anti')"],
+        """
+        visits, members = spark.table("visits"), spark.table("members")
+        (visits.join(members, "member_id", "left_anti")
+            .write.mode("overwrite").saveAsTable("unknown_visits"))
+        """,
+        "An anti join is the quickest way to find what is missing on the other side. In SQL, it is LEFT ANTI JOIN."),
+    "9.6": M("Three numbers per region", check_9_6,
+        ["groupBy('region').agg(...) takes as many calculations as you want. Each one gets a name with alias.",
+         "F.count('*'), F.countDistinct('member_id') and F.round(F.avg('spent'), 2)"],
+        PYSPARK + """
+(spark.table("visits")
+    .groupBy("region")
+    .agg(F.count("*").alias("visits"),
+         F.countDistinct("member_id").alias("members"),
+         F.round(F.avg("spent"), 2).alias("average_spent"))
+    .write.mode("overwrite").saveAsTable("region_report"))
+""",
+        "Counting visits and counting people are different questions. On huge tables, approx_count_distinct answers the second one much faster."),
+    "9.7": M("Last seen", check_9_7,
+        ["It is mission 3.2 again, in Python: number the visits of each member, the most recent first, and keep number 1.",
+         "Window.partitionBy('member_id').orderBy(F.col('visit_date').desc()), and then F.row_number().over(...)"],
+        PYSPARK + """from pyspark.sql.window import Window
+
+newest_first = Window.partitionBy("member_id").orderBy(F.col("visit_date").desc())
+(spark.table("visits")
+    .withColumn("place", F.row_number().over(newest_first))
+    .filter("place = 1")
+    .drop("place")
+    .write.mode("overwrite").saveAsTable("last_visits"))
+""",
+        "dropDuplicates would also give one row per member, but you would not choose which."),
+
+    "10.1": M("The one that never ends", check_10_1,
+        ["For each stage, compare the slowest task with a normal one. GROUP BY stage_id.",
+         "Compare max(seconds) with percentile_approx(seconds, 0.75). In one stage, the first is many times the second."],
+        """
+        %sql
+        CREATE OR REPLACE TABLE skewed_stage AS
+        SELECT stage_id FROM stage_tasks
+        GROUP BY stage_id
+        HAVING max(seconds) > 5 * percentile_approx(seconds, 0.75)
+        """,
+        "More machines would not help here. 39 of them would wait for the one with all the work."),
+    "10.2": M("No room on the desk", check_10_2,
+        ["Look at spill_disk_mb. One stage does it in every task, and another in only one.",
+         "count_if(spill_disk_mb > 0) counts the tasks that spill. Keep the stage where it is most of them."],
+        """
+        %sql
+        CREATE OR REPLACE TABLE spilling_stage AS
+        SELECT stage_id FROM stage_tasks
+        GROUP BY stage_id
+        HAVING count_if(spill_disk_mb > 0) > count(*) / 2
+        """,
+        "Spill in every task: the pieces are too large, so make more of them. Spill in one task: that is skew."),
+    "10.3": M("Send the small one", check_10_3,
+        ["For each join, find the smaller side. Keep the join if that side has 10 MB or less.",
+         "least(left_mb, right_mb) <= 10 is the filter. CASE WHEN left_mb < right_mb THEN left_table ELSE right_table END is the name."],
+        """
+        %sql
+        CREATE OR REPLACE TABLE broadcast_list AS
+        SELECT join_id, CASE WHEN left_mb < right_mb THEN left_table ELSE right_table END AS small_table
+        FROM joins
+        WHERE least(left_mb, right_mb) <= 10
+        """,
+        "Spark does this by itself when it knows the sizes. In PySpark, you can ask for it: big.join(F.broadcast(small), 'key')."),
+    "10.4": M("It used to take 40 minutes", check_10_4,
+        ["Compare the first week with the last week, task by task. Only one of them changed and stayed that way.",
+         "First, SELECT task_key, avg(minutes) for run_date up to March 7, and then from March 14 on. After you have the task, look for its first slow day."],
+        """
+        %sql
+        CREATE OR REPLACE TABLE slowdown AS
+        WITH weeks AS (
+          SELECT task_key,
+                 avg(CASE WHEN run_date <= '2026-03-07' THEN minutes END) AS first_week,
+                 avg(CASE WHEN run_date >= '2026-03-14' THEN minutes END) AS last_week
+          FROM job_history GROUP BY task_key
+        )
+        SELECT h.task_key, min(h.run_date) AS since
+        FROM job_history h JOIN weeks w ON h.task_key = w.task_key
+        WHERE w.last_week > 2 * w.first_week AND h.minutes > 2 * w.first_week
+        GROUP BY h.task_key
+        """,
+        "With the task and the date, the next question is easy: what changed on March 12?"),
+    "10.5": M("It will not start", check_10_5,
+        ["Read the messages of each cluster in order: SELECT * FROM cluster_events ORDER BY cluster, step. The cause is just before the end.",
+         "One of them asked for too many machines, one had a script that failed, and one was asked for by somebody who may not do it."],
+        """
+        %sql
+        CREATE OR REPLACE TABLE cluster_causes AS
+        SELECT * FROM VALUES ('marketing', 'cloud_limit'), ('finance', 'init_script'), ('research', 'permission')
+        AS answers(cluster, cause)
+        """,
+        "Read the event log before you change anything. Bigger machines would have solved none of these three."),
+    "10.6": M("The right medicine", check_10_6,
+        ["Ask first where it hurts: in the driver, in one task, in all the tasks, in the files or in the libraries?",
+         "Case 1 is the driver, 2 is skew, 3 is pieces that are too large, 4 is a library, 5 is small files, and 6 is a small table that could be copied."],
+        """
+        %sql
+        CREATE OR REPLACE TABLE prescriptions AS
+        SELECT * FROM VALUES (1, 'summarise_first'), (2, 'split_skew'), (3, 'more_partitions'),
+                             (4, 'pin_version'), (5, 'optimize'), (6, 'broadcast')
+        AS answers(case_id, treatment)
+        """,
+        "A bigger machine hides most of these problems for a while, and sends you the bill."),
 }
 
 PHASES = {
@@ -2049,6 +2496,8 @@ PHASES = {
     6: {"title": "Autopilot", "setup": setup_6, "clear": clear_6},
     7: {"title": "The vault", "setup": setup_7},
     8: {"title": "Delivery", "setup": setup_8, "clear": clear_8},
+    9: {"title": "Second language", "setup": setup_9},
+    10: {"title": "Cold cases", "setup": setup_10},
 }
 for _n, _info in PHASES.items():
     _info["missions"] = [m for m in MISSIONS if m.startswith(f"{_n}.")]

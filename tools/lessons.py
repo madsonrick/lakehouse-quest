@@ -57,6 +57,21 @@ What do we share?         a view             7.6
 code in files ──► tests ──► bundle ──► dev ──► prod
 8.1               8.2       8.3, 8.4
 """,
+    9: """
+signups       ──► members_clean ──► members ───────┐
+                  (9.2)             (9.3)          ├──► unknown_visits  (9.5)
+visits_north ──┐                                   │
+               ├──► visits ────────────────────────┘
+visits_south ──┘    (9.4)  │
+                           ├──► region_report  (9.6)
+                           └──► last_visits    (9.7)
+""",
+    10: """
+job     ──►  the whole thing                       10.4
+ └── stage   ──►  work between two shuffles        10.1, 10.2
+      └── task   ──►  one piece of the data
+cluster ──►  the machines that do it               10.5
+""",
 }
 
 LESSONS = {
@@ -184,6 +199,29 @@ SELECT * FROM menu WHERE price < 3
 ```
 
 There is also `CREATE TEMPORARY VIEW`. It looks the same, but only you can see it, and it disappears with your session.
+""",
+    "1.7": """
+`dbutils.fs` works with files from Python. It is always there, you do not import it.
+
+```python
+for file in dbutils.fs.ls("/Volumes/main/cafe/files"):
+    print(file.name, file.size)
+
+dbutils.fs.mkdirs("/Volumes/main/cafe/files/old")
+dbutils.fs.mv("/Volumes/main/cafe/files/menu.csv", "/Volumes/main/cafe/files/old/menu.csv")
+```
+
+| Command | What it does |
+|---|---|
+| `ls` | Lists a folder |
+| `mkdirs` | Makes a folder |
+| `cp`, `mv` | Copies, moves |
+| `head` | Shows the start of a file |
+| `rm` | Deletes, and there is no recycle bin |
+
+To only look, there are two shortcuts: `%fs ls /Volumes/...` in a cell of its own, or `LIST '/Volumes/...'` in SQL.
+
+Older courses use paths like `dbfs:/FileStore` or `dbfs:/mnt`. Today, use volumes.
 """,
     # ------------------------------------------------------------ 2. Ingestion
     "2.1": """
@@ -803,6 +841,231 @@ resources:
 - `./` means the folder of this file, so it works on any machine
 - `environments` says which version and libraries a serverless task runs with
 """,
+    # ------------------------------------------------------------ 9. Second language
+    "9.1": """
+In PySpark, a table becomes a **DataFrame**, and you say what you want one step at a time:
+
+```python
+(spark.table("menu")
+    .filter("price < 5")
+    .select("drink", "price")
+    .write.mode("overwrite").saveAsTable("cheap_menu"))
+```
+
+Read it from top to bottom: take the menu, keep the cheap ones, keep two columns, save.
+
+- The parentheses around everything let you break the line
+- `mode("overwrite")` replaces the table, so you can run it again
+
+The first steps only **describe** the work. Nothing is read until something asks for a result: a write, `count()` or `display(df)`.
+""",
+    "9.2": """
+`withColumn("name", ...)` changes a column, or adds one. The functions live in a module that people call `F`:
+
+```python
+from pyspark.sql import functions as F
+
+menu = (spark.table("raw_menu")
+    .withColumn("drink", F.lower(F.trim("drink")))
+    .withColumn("price", F.col("price").cast("double"))
+    .withColumn("since", F.to_date("since", "MM-dd-yyyy"))
+    .withColumn("stock", F.expr("try_cast(stock AS INT)")))
+display(menu)
+```
+
+- `F.col("price")` means the column, and not the word "price"
+- `F.expr` lets you write a bit of SQL. Here, `try_cast` gives `NULL` when the value does not fit, where `cast` would fail
+- `F.initcap` makes The First Letters Capital
+""",
+    "9.3": """
+Two ways to remove repeated rows:
+
+| | It compares | It keeps |
+|---|---|---|
+| `distinct()` | every column | one of the equal rows |
+| `dropDuplicates(["drink"])` | only the columns in the list | **any one** of them. You do not choose which |
+
+And two ways to deal with `NULL`:
+
+```python
+menu = (spark.table("menu_clean")
+    .dropna(subset=["drink"])        # throw away rows with no name
+    .fillna({"stock": 1}))           # fill in a value, column by column
+```
+
+A DataFrame never changes. Each step returns a new one, so remember to use the result.
+""",
+    "9.4": """
+To put one table under the other, there are two methods, and one of them is a trap:
+
+| | It matches columns by |
+|---|---|
+| `a.union(b)` | **position**: first with first, second with second |
+| `a.unionByName(b)` | **name** |
+
+If the columns are in a different order, `union` mixes them up, and usually without an error.
+
+```python
+from pyspark.sql import functions as F
+
+week = spark.table("menu_week").withColumn("when", F.lit("week"))
+weekend = spark.table("menu_weekend").withColumn("when", F.lit("weekend"))
+menu = week.unionByName(weekend, allowMissingColumns=True)
+```
+
+- `F.lit` makes a column with a fixed value
+- `allowMissingColumns=True` accepts a column that only one side has, and fills the other with `NULL`
+
+Neither of them removes duplicates.
+""",
+    "9.5": """
+`a.join(b, "key", kind)` joins two DataFrames. The third part says what to keep:
+
+| Kind | Rows of `a` that stay |
+|---|---|
+| `"inner"` | with a match, plus the columns of `b` |
+| `"left"` | all, plus the columns of `b` |
+| `"left_semi"` | with a match, **without** the columns of `b` |
+| `"left_anti"` | with **no** match |
+
+```python
+orders, menu = spark.table("orders"), spark.table("menu")
+
+on_the_menu = orders.join(menu, "drink", "left_semi")
+```
+
+To join by two columns, use a list: `["drink", "size"]`.
+""",
+    "9.6": """
+`groupBy` makes the groups, and `agg` does the calculations, as many as you like:
+
+```python
+from pyspark.sql import functions as F
+
+(spark.table("tips")
+    .groupBy("shift")
+    .agg(F.sum("tip").alias("total"),
+         F.max("tip").alias("best"),
+         F.countDistinct("waiter").alias("waiters"))
+    .write.mode("overwrite").saveAsTable("tips_by_shift"))
+```
+
+- `alias` gives the result a name. Without it, the column is called `sum(tip)`
+- `F.count("*")` counts rows, and `F.countDistinct("waiter")` counts different waiters
+- `F.avg` is the average, and `F.round(..., 2)` leaves two decimal places
+""",
+    "9.7": """
+`dropDuplicates` does not let you choose the row. A **window** does. It is the same idea as in mission 3.2: make groups, put each one in order, and number the rows.
+
+```python
+from pyspark.sql import functions as F
+from pyspark.sql.window import Window
+
+by_price = Window.partitionBy("category").orderBy(F.col("price").desc())
+
+priciest = (spark.table("menu")
+    .withColumn("n", F.row_number().over(by_price))
+    .filter("n = 1")
+    .drop("n"))
+```
+
+- `partitionBy` makes the groups, and `orderBy` decides who is number 1
+- `.desc()` puts the largest value first. For dates, that is the most recent
+""",
+    # ------------------------------------------------------------ 10. Cold cases
+    "10.1": """
+Spark cuts the data into pieces, and each piece is a **task**. The machines work on many tasks at once, and a **stage** ends when its last task ends.
+
+If one piece has most of the rows, everybody waits for it. That is **skew**.
+
+To find it, do not look at the average. Compare the slowest task with a normal one:
+
+```sql
+SELECT kitchen, max(minutes) AS slowest, percentile_approx(minutes, 0.75) AS normal
+FROM meals
+GROUP BY kitchen
+```
+
+The 75th percentile means that three out of four took this long or less. The Spark UI shows both numbers for every stage.
+""",
+    "10.2": """
+Each task has a limited amount of memory, like a desk. When the data does not fit, Spark puts part of it on the disk and reads it back later. That is **spill**. The work ends well, but slowly.
+
+What matters is how many tasks do it:
+
+- **Almost all of them:** the pieces are too large. Cut the data into more pieces, or use more memory
+- **Only one:** it is skew again
+
+`count_if` counts the rows that meet a condition:
+
+```sql
+SELECT kitchen, count_if(minutes > 60) AS late, count(*) AS meals
+FROM meals
+GROUP BY kitchen
+```
+""",
+    "10.3": """
+To join two large tables, Spark moves both of them between the machines, so that rows with the same key meet. That is a **shuffle**, and it is expensive.
+
+If one table is small, there is a better way: send a **copy** of it to every machine, and leave the large one where it is. That is a **broadcast join**.
+
+Spark does it by itself below a limit, and in open source Spark the limit is 10 MB.
+
+`least` and `CASE` help you compare two columns of the same row:
+
+```sql
+SELECT least(price_here, price_there) AS best_price,
+       CASE WHEN price_here < price_there THEN 'here' ELSE 'there' END AS where_to_buy
+FROM prices
+```
+""",
+    "10.4": """
+When a job gets slower, people look at the longest task. But perhaps it was always the longest. Compare each task **with its own past**.
+
+An average with a `CASE` inside only counts part of the rows, so you can put two periods side by side:
+
+```sql
+SELECT waiter,
+       avg(CASE WHEN day < '2026-02-01' THEN tip END) AS january,
+       avg(CASE WHEN day >= '2026-02-01' THEN tip END) AS february
+FROM shifts
+GROUP BY waiter
+```
+
+Be careful with a single bad day. One slow run is noise. A change that stays is a cause to look for.
+
+In a real job, this history is on the screen, in the list of runs.
+""",
+    "10.5": """
+When a cluster does not start, its **event log** tells the story, one line at a time. The last line says that it ended. The **reason** is usually just above it.
+
+| What you read | What it means |
+|---|---|
+| A limit or a quota of the cloud | There are no more machines for you. Ask for more, or use another type |
+| An init script ended with an error | A script that prepares the machines failed. Read its log |
+| No permission, or a policy | Somebody has to give you access |
+
+A small answer can go straight into a table:
+
+```sql
+CREATE OR REPLACE TABLE todays_soup AS
+SELECT * FROM VALUES ('monday', 'onion'), ('tuesday', 'lentil') AS s(day, soup)
+```
+""",
+    "10.6": """
+Before you choose a treatment, ask **where** it hurts:
+
+| Where | Typical sign |
+|---|---|
+| The **driver**, the machine that runs your notebook | It fails when you bring a lot of data back, with `collect()` |
+| **One** task | Skew |
+| **All** the tasks | Pieces that are too large |
+| The **network** | A large shuffle |
+| The **files** | Thousands of tiny ones |
+| The **libraries** | It worked yesterday, and fails on `import` |
+
+More machines are rarely the answer. They help when there is a lot of work, and it is well divided.
+""",
 }
 
 # What the certification exam asks and the missions do not show. One heading per idea, always as a choice:
@@ -882,23 +1145,9 @@ With JDBC, Spark reads the table in **one** piece, unless you tell it how to spl
 - `COPY_OPTIONS ('force' = 'true')` makes `COPY INTO` load everything again, even files it knows
 """],
     3: ["""
-### The same thing in PySpark
+### And in Python?
 
-You solved this phase in SQL. The exam also shows Python, so learn to recognise both:
-
-| SQL | PySpark |
-|---|---|
-| `SELECT a, b` | `df.select("a", "b")` |
-| `WHERE x > 1 AND y < 5` | `df.filter((col("x") > 1) & (col("y") < 5))` |
-| `x * 2 AS y` | `df.withColumn("y", col("x") * 2)` |
-| `x AS y` (rename) | `df.withColumnRenamed("x", "y")` |
-| leave a column out | `df.drop("x")` |
-| `coalesce(x, 0)` | `df.fillna({"x": 0})` |
-| `GROUP BY k`, `sum(v)` | `df.groupBy("k").agg(sum("v"))` |
-| `LEFT JOIN ... ON k` | `df.join(other, "k", "left")` |
-| `explode(items)` | `df.withColumn("item", explode("items"))` |
-
-A DataFrame never changes. Each line returns a **new** one. And nothing runs until you ask for a result, with `count`, `show` or a write.
+You solved this phase in SQL. The exam shows PySpark too. Phase 9 asks you the same kind of questions in Python, and ends with a dictionary of both.
 """, """
 ### Joins and unions
 
@@ -945,20 +1194,6 @@ A **broadcast join** copies the small table to every machine, so the large one d
 | Table | Yes, you update it yourself | You need full control, with `MERGE` for example |
 """],
     4: ["""
-### Reading the Spark UI
-
-The **Spark UI** shows what each machine did. Free Edition does not have it, so learn the signs by heart:
-
-| You see | It means | What helps |
-|---|---|---|
-| One task takes far longer than the others | **Skew**: one piece has most of the rows | Adaptive Query Execution, or a better key |
-| `Spill (disk)` with large numbers | A piece does not fit in **memory** | More partitions, or more memory |
-| Large `Shuffle Read` and `Write` | A lot of data moves between machines | Filter earlier, broadcast the small table |
-
-To find skew, compare the **maximum** task time with the **75th percentile**. If the maximum is far above it, that is skew. If all the tasks are slow, it is something else.
-
-**Adaptive Query Execution** (AQE) looks at the real sizes while the query runs, and splits the pieces that are too large.
-""", """
 ### Clustering, partitions and maintenance
 
 | | What to remember |
@@ -969,15 +1204,6 @@ To find skew, compare the **maximum** task time with the **75th percentile**. If
 | **Predictive optimization** | Runs `OPTIMIZE`, `VACUUM` and `ANALYZE` by itself, on **managed** tables |
 
 `OPTIMIZE` combines small files. `VACUUM` deletes old ones, and with them the possibility of going back that far.
-""", """
-### The cluster is the problem
-
-| What happens | Likely cause | What to do |
-|---|---|---|
-| It does not start | The cloud has no more machines for you, or a permission is missing | Read the event log. Ask for a higher limit, or choose another machine type |
-| An import fails, and the code did not change | A **library conflict**, or a new version | Fix the version. Install it for one notebook with `%pip` |
-| Out of memory on the **driver** | `collect()` or `toPandas()` on too much data | Keep the work in Spark, and bring back a small result |
-| Out of memory on an **executor** | Pieces that are too large, often from skew | More partitions, or more memory |
 """],
     5: ["""
 ### Pipeline or job?
@@ -1103,7 +1329,9 @@ Column mask: changes the **values** you see. Row filter: hides whole **rows**.
 """, """
 ### A note about DENY
 
-The exam guide mentions `DENY`, next to `GRANT` and `REVOKE`. When this was written, the documentation said that the `DENY` command does not work in Unity Catalog. Check the current documentation before your exam.
+The exam guide mentions `DENY`, next to `GRANT` and `REVOKE`. The idea is simple: a denial wins over any grant.
+
+In practice, it is more limited. When this was written (December 2026), the old `DENY` command did not work in Unity Catalog. There were new `DENY` **policies**, in beta, for a single privilege: the one to manage who has access. To stop somebody from reading a table, you still use `REVOKE`. Check the current documentation before your exam.
 """],
     8: ["""
 ### Git, step by step
@@ -1156,6 +1384,101 @@ In the rest of the file, you write `${var.catalog}`. What is inside a target win
 - Passwords never go into the code. They live in a **secret scope**: `dbutils.secrets.get("my_scope", "db_password")`
 - If somebody changes a deployed job by hand, the next deployment puts it back. The files are the truth
 """],
+    9: ["""
+### SQL and PySpark, side by side
+
+A dictionary for the exam, which shows both:
+
+| SQL | PySpark |
+|---|---|
+| `SELECT a, b` | `df.select("a", "b")` |
+| `WHERE x > 1 AND y < 5` | `df.filter((col("x") > 1) & (col("y") < 5))` |
+| `x * 2 AS y` | `df.withColumn("y", col("x") * 2)` |
+| `x AS y` (rename) | `df.withColumnRenamed("x", "y")` |
+| leave a column out | `df.drop("x")` |
+| `coalesce(x, 0)` | `df.fillna({"x": 0})` |
+| `GROUP BY k`, `sum(v)` | `df.groupBy("k").agg(sum("v"))` |
+| `LEFT JOIN ... ON k` | `df.join(other, "k", "left")` |
+| `explode(items)` | `df.withColumn("item", explode("items"))` |
+
+A DataFrame never changes. Each line returns a **new** one. And nothing runs until you ask for a result, with `count`, `show` or a write.
+""", """
+### Now, or later?
+
+| Transformations: only describe the work | Actions: make it happen |
+|---|---|
+| `select`, `filter`, `withColumn`, `join`, `groupBy`, `union` | `count`, `show`, `collect`, `first`, `write` |
+
+That is why an error in your data can appear many lines after the line that caused it.
+
+`collect()` and `toPandas()` bring **every** row to the driver. With a lot of data, that ends in an out of memory error. Use `limit` or summarise first.
+""", """
+### What if the table already exists?
+
+| `df.write.mode(...)` | What it does |
+|---|---|
+| `"append"` | Adds the rows |
+| `"overwrite"` | Replaces the table |
+| `"ignore"` | Does nothing, and says nothing |
+| `"errorifexists"` (the default) | Fails |
+
+With `append`, a run that is repeated writes the rows twice. To add a new column to a Delta table, use `.option("mergeSchema", "true")`. To replace the columns too, use `overwrite` with `.option("overwriteSchema", "true")`.
+""", """
+### Mistakes the exam likes
+
+| Wrong | Right |
+|---|---|
+| `(col("a") > 1) and (col("b") < 5)` | `(col("a") > 1) & (col("b") < 5)` |
+| `col("a") == None` | `col("a").isNull()` |
+| `df.drop("x")`, and then using `df` | `df = df.drop("x")` |
+| `union` with columns in another order | `unionByName` |
+""", """
+### Your own functions
+
+A **UDF** is a Python function that runs on each row. Spark cannot look inside it to make it faster, so look for a function in `F` first. There is almost always one.
+"""],
+    10: ["""
+### Reading the Spark UI, in one table
+
+The **Spark UI** shows what each machine did. In this phase you had its numbers in tables. These are the names on the screen:
+
+| You see | It means | What helps |
+|---|---|---|
+| One task takes far longer than the others | **Skew**: one piece has most of the rows | Adaptive Query Execution, or a better key |
+| `Spill (disk)` with large numbers | A piece does not fit in **memory** | More partitions, or more memory |
+| Large `Shuffle Read` and `Write` | A lot of data moves between machines | Filter earlier, broadcast the small table |
+
+To find skew, compare the **maximum** task time with the **75th percentile**. If the maximum is far above it, that is skew. If all the tasks are slow, it is something else.
+
+**Adaptive Query Execution** (AQE) looks at the real sizes while the query runs, and splits the pieces that are too large.
+""", """
+### Where is it on the screen?
+
+| Tab of the Spark UI | Look here for |
+|---|---|
+| Jobs | Which part took long, and when |
+| **Stages** | The times of the tasks: skew, spill, shuffle |
+| SQL / DataFrame | The plan of the query, and the kind of join it used |
+| Executors | Memory and errors of each machine |
+
+On serverless compute and SQL warehouses, you use the **query profile**: it shows the time and the rows of each step of one query.
+""", """
+### The cluster is the problem
+
+| What happens | Likely cause | What to do |
+|---|---|---|
+| It does not start | The cloud has no more machines for you, or a permission is missing | Read the event log. Ask for a higher limit, or choose another machine type |
+| An import fails, and the code did not change | A **library conflict**, or a new version | Fix the version. Install it for one notebook with `%pip` |
+| Out of memory on the **driver** | `collect()` or `toPandas()` on too much data | Keep the work in Spark, and bring back a small result |
+| Out of memory on an **executor** | Pieces that are too large, often from skew | More partitions, or more memory |
+""", """
+### More pieces, or fewer?
+
+| | What it does |
+|---|---|
+| `repartition(200)` | Makes more pieces, or fewer, of about the same size. It needs a shuffle |
+| `coalesce(10)` | Makes fewer, by joining the ones it has. No shuffle, but the pieces can be uneven |
+"""],
 }
 
 # Objectives of the official exam guide (August 2026), in our own words, and where the game explains them.
@@ -1174,11 +1497,11 @@ STUDY_MAP = [
         ("JSON, nested and unstructured data", "Missions 2.5 and 2.6; notes of phase 2"),
     ]),
     ("Transformation and modeling (22%)", [
-        ("Cleaning bronze data into silver", "Mission 3.1; notes of phase 3 for PySpark"),
-        ("Joins and unions", "Missions 3.3 and 3.4; notes of phase 3"),
-        ("Working with columns, rows and arrays", "Missions 2.5 and 3.1; notes of phase 3"),
-        ("Duplicates and aggregations", "Missions 3.2, 3.4 and 3.5; notes of phase 3"),
-        ("Basic tuning: shuffle, memory, broadcast", "Notes of phase 3"),
+        ("Cleaning bronze data into silver", "Missions 3.1, 9.1 and 9.2"),
+        ("Joins and unions", "Missions 3.3, 3.4, 9.4 and 9.5; notes of phase 3"),
+        ("Working with columns, rows and arrays", "Missions 2.5, 3.1 and 9.2; notes of phase 9"),
+        ("Duplicates and aggregations", "Missions 3.2, 3.4, 3.5, 9.3, 9.6 and 9.7; notes of phase 3"),
+        ("Basic tuning: shuffle, memory, broadcast", "Missions 10.2 and 10.3; notes of phases 3 and 10"),
         ("Tables, views, materialized views and streaming tables", "Missions 1.6, 5.1, 5.2 and 5.4; notes of phases 3 and 5"),
         ("Data quality rules", "Missions 4.5, 5.2 and 5.3"),
     ]),
@@ -1195,11 +1518,11 @@ STUDY_MAP = [
         ("Databricks CLI", "Notes of phase 8"),
     ]),
     ("Troubleshooting and optimization (10%)", [
-        ("Run history, and comparing with earlier runs", "Notes of phase 6"),
+        ("Run history, and comparing with earlier runs", "Mission 10.4; notes of phase 6"),
         ("Job health, and finding what blocks the others", "Missions 6.3 and 6.4"),
-        ("Spark UI: skew, shuffle and spill", "Notes of phase 4"),
+        ("Spark UI: skew, shuffle and spill", "Missions 10.1 to 10.3; notes of phase 10"),
         ("Liquid clustering and predictive optimization", "Mission 4.6; notes of phase 4"),
-        ("Clusters that do not start, libraries, memory", "Notes of phase 4"),
+        ("Clusters that do not start, libraries, memory", "Missions 10.5 and 10.6; notes of phase 10"),
     ]),
     ("Governance and security (15%)", [
         ("Managed and external tables", "Notes of phase 7"),

@@ -27,11 +27,11 @@ Every topic of the [official exam guide](https://www.databricks.com/learn/certif
 
 | Topic | Where |
 |---|---|
-| Cleaning bronze data into silver | Mission 3.1; notes of phase 3 for PySpark |
-| Joins and unions | Missions 3.3 and 3.4; notes of phase 3 |
-| Working with columns, rows and arrays | Missions 2.5 and 3.1; notes of phase 3 |
-| Duplicates and aggregations | Missions 3.2, 3.4 and 3.5; notes of phase 3 |
-| Basic tuning: shuffle, memory, broadcast | Notes of phase 3 |
+| Cleaning bronze data into silver | Missions 3.1, 9.1 and 9.2 |
+| Joins and unions | Missions 3.3, 3.4, 9.4 and 9.5; notes of phase 3 |
+| Working with columns, rows and arrays | Missions 2.5, 3.1 and 9.2; notes of phase 9 |
+| Duplicates and aggregations | Missions 3.2, 3.4, 3.5, 9.3, 9.6 and 9.7; notes of phase 3 |
+| Basic tuning: shuffle, memory, broadcast | Missions 10.2 and 10.3; notes of phases 3 and 10 |
 | Tables, views, materialized views and streaming tables | Missions 1.6, 5.1, 5.2 and 5.4; notes of phases 3 and 5 |
 | Data quality rules | Missions 4.5, 5.2 and 5.3 |
 
@@ -57,11 +57,11 @@ Every topic of the [official exam guide](https://www.databricks.com/learn/certif
 
 | Topic | Where |
 |---|---|
-| Run history, and comparing with earlier runs | Notes of phase 6 |
+| Run history, and comparing with earlier runs | Mission 10.4; notes of phase 6 |
 | Job health, and finding what blocks the others | Missions 6.3 and 6.4 |
-| Spark UI: skew, shuffle and spill | Notes of phase 4 |
+| Spark UI: skew, shuffle and spill | Missions 10.1 to 10.3; notes of phase 10 |
 | Liquid clustering and predictive optimization | Mission 4.6; notes of phase 4 |
-| Clusters that do not start, libraries, memory | Notes of phase 4 |
+| Clusters that do not start, libraries, memory | Missions 10.5 and 10.6; notes of phase 10 |
 
 ## Governance and security (15%)
 

@@ -177,6 +177,13 @@ The sales manager only cares about the south, and wants to look at it every morn
 
 **Mission:** create a view called `south_stores` with only the stores in the south. It must still be there tomorrow.
 """, SQL),
+    ("1.7 Before somebody cleans up", """
+On Fridays, somebody deletes old files to save space. Your `stores.csv` is the only copy.
+
+**Mission:** copy it into a folder called `backup`, inside `landing`. The original stays where it is.
+
+Then list the folder, to be sure.
+""", PY),
 ], "### Next: `phase_2_ingestion`")
 
 phase(2, "phases/phase_2_ingestion.ipynb", """
@@ -508,7 +515,130 @@ The game checks the file. It does not deploy anything.
 Files in, tables out, checked, scheduled, protected and written down. Not bad for a first week.
 
 Run `quest.export_save()` to keep your progress, and tell me what you thought: [open an issue](https://github.com/madsonrick/lakehouse-quest/issues).
+
+**Going for the certification?** Two more phases are waiting: `phase_9_second_language` and `phase_10_cold_cases`.
 """)
+
+phase(9, "phases/phase_9_second_language.ipynb", """
+# Phase 9: Second language
+
+Horizon Retail bought a small chain with a loyalty club. Their data team wrote everything in Python, and leaves at the end of the month.
+You know how to do this in SQL. Now you need to say it in **PySpark**.
+
+The game gives you these tables:
+
+| Table | What is inside |
+|---|---|
+| `signups` | The sign-up form of the club. Every column is text, and some people sent it twice |
+| `visits_north` | Visits to the shops in the north |
+| `visits_south` | The same for the south, with one more column, and in another order |
+
+The game only looks at the tables, so it cannot tell if you used SQL. But the certification exam shows Python too, so try it here.
+
+Most of these missions build on each other.
+""", [
+    ("9.1 Same question, other words", """
+The marketing team wants to thank the big spenders of the north.
+
+**Mission:** from `visits_north`, create `big_visits` with the visits of **more than 100**, and only the columns `visit_id`, `member_id` and `spent`.
+""", PY),
+    ("9.2 Handwriting", """
+People filled in the form as they pleased: ` ANA SOUZA`, `ana souza`. Dates are day first. And under *points*, somebody wrote "none".
+
+**Mission:** from `signups`, create `members_clean` with **all** the rows and the same columns:
+- `member_id`: a whole number
+- `full_name`: like `Ana Souza`, with no spaces around it
+- `joined`: a date
+- `points`: a whole number, NULL when it is not one
+""", PY),
+    ("9.3 Signed up twice", """
+Some people pressed the button twice. They would get the birthday gift twice, too.
+
+**Mission:** from `members_clean`, create `members` with one row per `member_id`. People with no points should have 0.
+""", PY),
+    ("9.4 Two shops, one table", """
+Look at the columns of `visits_north` and `visits_south`. They are almost the same. Almost.
+
+**Mission:** create `visits` with the rows of both, all the columns, and a new one called `region`, with `north` or `south`.
+""", PY),
+    ("9.5 Who are these people?", """
+The total of visits is higher than it should be. Somebody has been using cards that do not exist.
+
+**Mission:** create `unknown_visits` with the visits whose `member_id` is not in `members`.
+""", PY),
+    ("9.6 Three numbers per region", """
+The director has two minutes. She wants to compare the regions.
+
+**Mission:** from `visits`, create `region_report` with one row per region:
+- `visits`: how many
+- `members`: how many different `member_id`
+- `average_spent`: the average of `spent`, with two decimal places
+""", PY),
+    ("9.7 Last seen", """
+Who has not come back for a while? To find out, you need the last visit of each one.
+
+**Mission:** from `visits`, create `last_visits` with the most recent visit of each `member_id`. Keep `visit_date` and `spent`.
+""", PY),
+], """
+### Next: `phase_10_cold_cases`
+
+You solve old problems by reading the clues.
+""")
+
+phase(10, "phases/phase_10_cold_cases.ipynb", """
+# Phase 10: Cold cases
+
+In the last drawer of the desk, there is a folder: *"Slow. Broken. No idea why."* Six cases that nobody solved.
+
+Databricks shows clues like these on the screen, in the **Spark UI**, in the list of runs and in the event log of a cluster. Free Edition has only serverless compute,
+so there is no Spark UI and there are no clusters to look at. Here, the game puts the same kind of numbers into tables, and you investigate with SQL. They were made up for this phase.
+
+| Table | What is inside |
+|---|---|
+| `stage_tasks` | One row per task: how long it took, how much it read, how much it spilled |
+| `joins` | Six joins, with the size of each table in MB |
+| `job_history` | Minutes of each task of a job, for 20 days |
+| `cluster_events` | What happened to three clusters that did not start |
+| `causes`, `cases`, `treatments` | For the last two missions |
+
+There is nothing to fix here. You find the cause and write it down.
+""", [
+    ("10.1 The one that never ends", """
+"It gets to 99% in a minute, and then stays there for a very long time."
+
+**Mission:** in `stage_tasks`, find the stage with **skew**. Create `skewed_stage` with one row and one column, `stage_id`.
+""", SQL),
+    ("10.2 No room on the desk", """
+"This one works. It just takes forever, and nobody knows what it is doing with the disk."
+
+**Mission:** find the stage in which **most of the tasks** spill to disk. Create `spilling_stage` with one row and one column, `stage_id`.
+""", SQL),
+    ("10.3 Send the small one", """
+"We bought a faster network, and the joins are still slow."
+
+**Mission:** in `joins`, find the ones with a table of **10 MB or less**. Create `broadcast_list` with `join_id` and `small_table`, the name of the table to copy to every machine.
+""", SQL),
+    ("10.4 It used to take 40 minutes", """
+"The job was never fast, but this month it is much worse. Nobody changed anything." Somebody always did.
+
+**Mission:** in `job_history`, find the task that got slower **and stayed that way**. Create `slowdown` with one row: `task_key` and `since`, the date of its first slow day.
+""", SQL),
+    ("10.5 It will not start", """
+Three teams, three clusters, and the same message: "It does not work."
+
+**Mission:** read `cluster_events`, and create `cluster_causes` with one row per `cluster` and its `cause`. Use the words in the table `causes`.
+""", ["%sql\nSELECT * FROM cluster_events ORDER BY cluster, step\n", SQL]),
+    ("10.6 The right medicine", """
+The last page of the folder has six symptoms, and somebody's note: "Buy bigger machines?"
+
+**Mission:** create `prescriptions` with one row per `case_id` and the best `treatment` for it. Use the words in the table `treatments`. One of them is not needed.
+""", ["%sql\nSELECT * FROM cases ORDER BY case_id\n", "%sql\nSELECT * FROM treatments\n", SQL]),
+], """
+### Case closed
+
+Now try the practice exam, in `exam/practice_exam`.
+""")
+
 
 def study_map():
     lines = ["# Study map", "", "Every topic of the [official exam guide](https://www.databricks.com/learn/certification/data-engineer-associate) "
