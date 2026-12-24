@@ -107,6 +107,7 @@ class LocalSpark:
         self.versions = {}      # table -> [(schema, rows)], one per write
         self.grants, self.tags = set(), set()
         self.kinds, self.events = {}, []     # tables made by a pipeline, and its event log
+        self.governed, self.policies, self.new_tag = set(), {}, True      # ABAC: (schema, name) -> (function, tag)
         self.masks, self.filters, self.functions, self.props, self.clustered = {}, {}, {}, {}, {}
 
     def _forget(self, key):
@@ -138,6 +139,10 @@ class LocalSpark:
         if key in self.masks:
             column, function = self.masks[key]
             df = df.withColumn(column, F.expr(self._call(function, column)))
+        for (schema, _), (function, tag) in self.policies.items():
+            for table, column, name in self.tags:
+                if (schema, table) == key and name == tag:
+                    df = df.withColumn(column, F.expr(self._call(function, column)))
         return df
 
     def databricks_only(self, q):
@@ -173,8 +178,15 @@ class LocalSpark:
             return None
         if m := re.match(rf"ALTER TABLE {NAME} ALTER COLUMN (\w+) SET TAGS \('(\w+)'", q):
             return self.tags.add((self._key(m[1])[1], m[2], m[3]))
-        if "information_schema.column_tags" in q:
-            return make([t[1:] for t in self.tags if t[0] == "customers"], "column_name string, tag_name string")
+        if m := re.match(rf"CREATE OR REPLACE POLICY (\w+) ON SCHEMA {NAME}\s+COLUMN MASK {NAME} TO `account users`\s+"
+                         rf"FOR TABLES MATCH COLUMNS has_tag\('(\w+)'\) AS (\w+) ON COLUMN \5$", q):
+            if m[4] not in self.governed or self.new_tag:
+                self.new_tag = False                    # the first try after creating a tag fails, as on Databricks
+                raise RuntimeError(f"Compilation error with message 'Unknown tag policy key `{m[4]}`'")
+            self.policies[(self._key(m[2])[1], m[1])] = (m[3], m[4])
+            return None
+        if m := re.search(r"information_schema.column_tags .*table_name = '(\w+)'", q):
+            return make([t[1:] for t in self.tags if t[0] == m[1]], "column_name string, tag_name string")
         if m := re.match(rf"ALTER TABLE {NAME} ADD CONSTRAINT (\w+) CHECK \((.+)\)", q):
             self.props[self._key(m[1])] = [(f"delta.constraints.{m[2]}", m[3])]
             return None
@@ -254,6 +266,7 @@ class LocalSpark:
             for key in {k for k in [*self.history, *self.versions] if k[0] == s}:
                 self._forget(key)
             self.grants = {g for g in self.grants if s not in g[0]}
+            self.policies = {k: v for k, v in self.policies.items() if k[0] != s}
         if m := re.match(r"DROP TABLE IF EXISTS (\S+)", q):
             self._forget(self._key(m[1]))
         if q == "CREATE TABLE IF NOT EXISTS sales_copy":

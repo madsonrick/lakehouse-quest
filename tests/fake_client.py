@@ -30,6 +30,12 @@ class FakeClient:
         self.current_user = Obj(me=lambda: Obj(user_name="ana@example.com"))
         self.dbutils = Obj(fs=Obj(mkdirs=lambda p: os.makedirs(p, exist_ok=True), cp=self.copy, mv=shutil.move,
                                   ls=lambda p: [Obj(name=f.name, size=f.stat().st_size) for f in Path(p).iterdir()]))
+        self.tag_policies = Obj(
+            list_tag_policies=lambda: [Obj(tag_key=k) for k in local.governed],
+            create_tag_policy=lambda t: local.governed.add(t.tag_key), delete_tag_policy=local.governed.remove)
+        self.policies = Obj(
+            list_policies=lambda kind, name, include_inherited: [Obj(name=n) for s, n in local.policies if s == name.split(".")[-1]],
+            delete_policy=lambda kind, schema, name: local.policies.pop((schema.split(".")[-1], name)))
         self.workspace = Obj(mkdirs=self.folders.add, import_=self.upload, delete=self.delete_folder)
         self.pipelines = Obj(list_pipelines=lambda filter: list(self.pipes.values()), create=self.create_pipeline,
                              delete=self.delete_pipeline, start_update=self.start_update,

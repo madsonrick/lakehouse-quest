@@ -52,6 +52,7 @@ Which values do they see? column mask        7.3
 Which rows do they see?   row filter         7.4
 Where are the secrets?    tags               7.5
 What do we share?         a view             7.6
+And the next 300 tables?  one policy         7.7, 7.8
 """,
     8: """
 code in files ──► tests ──► bundle ──► dev ──► prod
@@ -795,6 +796,45 @@ GRANT SELECT ON VIEW tips_by_shift TO `waiters`
 ```
 
 The waiters see the totals. If they try to open `tips`, they get an error.
+""",
+    "7.7": """
+With normal tags, one person writes `pii`, another writes `PII`, and a third writes `personal`. No rule can trust them.
+
+A **governed tag** is official. It is created once, for the whole account, and somebody decides who may use it.
+
+- On the screen: **Catalog > Govern > Governed Tags**
+- In Python:
+
+```python
+from databricks.sdk import WorkspaceClient
+from databricks.sdk.service import tags
+
+w = WorkspaceClient()
+w.tag_policies.create_tag_policy(tags.TagPolicy(tag_key="allergens"))
+```
+
+You put it on a column like any other tag. When it has no value, the value is an empty text:
+
+```sql
+ALTER TABLE menu ALTER COLUMN ingredients SET TAGS ('allergens' = '')
+```
+""",
+    "7.8": """
+A mask protects one column of one table. With 300 tables, you will forget one. **ABAC**, attribute-based access control, turns it around: you write one **policy**, and it finds the columns by their tag.
+
+```sql
+CREATE POLICY hide_recipes
+ON SCHEMA main.cafe
+COLUMN MASK main.cafe.hide_text
+TO `account users` EXCEPT `cooks`
+FOR TABLES
+MATCH COLUMNS has_tag('secret_recipe') AS c
+ON COLUMN c
+```
+
+Read it like a sentence: on this schema, use this function, for these people, in every column with this tag.
+
+The function is an ordinary one, like in mission 7.3. A table that somebody creates tomorrow is covered as soon as its column has the tag.
 """,
     # ------------------------------------------------------------ 8. Delivery
     "8.1": """
@@ -1802,6 +1842,6 @@ STUDY_MAP = [
         ("Managed and external tables", "Notes of phase 7"),
         ("GRANT and REVOKE, for users, groups and service principals", "Missions 7.1 and 7.2; notes of phase 7"),
         ("Column masks and row filters", "Missions 7.3 and 7.4"),
-        ("ABAC policies", "Mission 7.5; notes of phase 7"),
+        ("ABAC policies", "Missions 7.5, 7.7 and 7.8; notes of phase 7"),
     ]),
 ]

@@ -70,6 +70,6 @@ Every topic of the [official exam guide](https://www.databricks.com/learn/certif
 | Managed and external tables | Notes of phase 7 |
 | GRANT and REVOKE, for users, groups and service principals | Missions 7.1 and 7.2; notes of phase 7 |
 | Column masks and row filters | Missions 7.3 and 7.4 |
-| ABAC policies | Mission 7.5; notes of phase 7 |
+| ABAC policies | Missions 7.5, 7.7 and 7.8; notes of phase 7 |
 
 This is not an official course. Read the exam guide before you book, because the topics change.

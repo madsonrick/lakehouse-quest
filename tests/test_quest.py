@@ -251,6 +251,24 @@ def test_cold_case_traps(quest):
     assert not quest.check("10.6")
 
 
+def test_policy_traps(quest):
+    s = quest.spark
+    quest.start(7)
+    s.sql("ALTER TABLE suppliers ALTER COLUMN phone SET TAGS ('horizon_quest_private' = '')")
+    assert not quest.check("7.7")                                           # a normal tag is not a governed one
+    solve(quest, "7.7")
+    s.sql("CREATE OR REPLACE FUNCTION hide(phone STRING) RETURNS STRING RETURN '***'")
+    for table in ("suppliers", "employees"):
+        s.sql(f"ALTER TABLE {table} ALTER COLUMN phone SET MASK hide")
+    assert not quest.check("7.8")                                           # masks do not cover tomorrow's table
+    assert not s.spark.catalog.tableExists("tomorrow")
+    quest.rebuild(7)
+    assert quest.check("7.7") and not quest.check("7.8")
+    solve(quest, "7.8")
+    quest.uninstall(confirm=True)
+    assert not s.governed and not s.policies
+
+
 def test_new_column_traps(quest):
     quest.start(2)
     with pytest.raises(ValueError):

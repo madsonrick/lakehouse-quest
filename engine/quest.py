@@ -232,6 +232,10 @@ INVENTORY = {"lamp": 40, "chair": 25, "desk": 8, "mug": 200, "rug": 15, "sofa": 
 CUSTOMERS = [(1, "Ana", "ana@example.com", "south"), (2, "Bruno", "bruno@example.com", "north"),
              (3, "Carla", "carla@example.com", "south"), (4, "Davi", "davi@example.com", "northeast")]
 
+PRIVATE_TAG = "horizon_quest_private"
+PHONES = {"suppliers": [(1, "Lamp factory", "11 95550-0101"), (2, "Chair maker", "41 95550-0102")],
+          "employees": [(1, "Rita", "11 95550-0201"), (2, "Saulo", "81 95550-0202"), (3, "Tania", "92 95550-0203")]}
+
 
 # Phase 5: rows with a price of zero or less are mistakes
 def _day(first, count):
@@ -1051,7 +1055,7 @@ class Quest:
         names = [GAME_SCHEMA] + [self.schema(p) for p in PHASES]
         if not confirm:
             print("This permanently deletes these schemas and everything in them, including your save:\n  "
-                  + "\n  ".join(names) + "\n\nIt also deletes the pipeline, the jobs and the workspace folders of phases 5, 6, 8, 11 and 12."
+                  + "\n  ".join(names) + "\n\nIt also deletes the pipeline, the jobs and the workspace folders of phases 5, 6, 8, 11 and 12, and the governed tag of phase 7."
                   "\n\nTo go ahead, run quest.uninstall(confirm=True)")
             return
         for phase, info in PHASES.items():
@@ -1062,6 +1066,8 @@ class Quest:
                 os.rmdir(self.folder(phase))
         for name in names:
             self.sql(f"DROP SCHEMA IF EXISTS `{self.catalog}`.`{name}` CASCADE")
+        if _governed(self):
+            self.client.tag_policies.delete_tag_policy(PRIVATE_TAG)
         print("Game removed. To install it again, start a new session first.")
 
 
@@ -1125,7 +1131,23 @@ def setup_7(q):
     _give(q, 7, "customers", "customer_id INT, name STRING, email STRING, region STRING", CUSTOMERS)
     _give(q, 7, "orders", "order_id INT, region STRING, amount DOUBLE",
           [(i, STORES[i % 4][2], 10.0 * i) for i in range(1, 21)])
+    for name, rows in PHONES.items():
+        _give(q, 7, name, "id INT, name STRING, phone STRING", rows)
     q.sql(f"GRANT MODIFY ON TABLE {q.full(7, 'customers')} TO `account users`")
+
+
+def clear_7(q):
+    """Remove the policies of the schema. The governed tag stays until the game is uninstalled."""
+    schema = f"{q.catalog}.{q.schema(7)}"
+    try:
+        for policy in list(q.client.policies.list_policies("SCHEMA", schema, include_inherited=False)):
+            q.client.policies.delete_policy("SCHEMA", schema, policy.name)
+    except Exception as e:
+        print(f"I could not remove the policies of {schema}: {str(e).splitlines()[0][:200]}")
+
+
+def _governed(q):
+    return PRIVATE_TAG in {t.tag_key for t in q.client.tag_policies.list_tag_policies()}
 
 
 def setup_5(q):
@@ -1597,6 +1619,38 @@ def check_7_6(q):
     need("SELECT" in _grants(q, "TABLE", q.full(7, "customers_by_region"), "TABLE")
          | _grants(q, "TABLE", q.full(7, "customers_by_region"), "VIEW"), "The view is right. Now let `account users` read it.")
     need("SELECT" not in _grants(q, "TABLE", q.full(7, "customers"), "TABLE"), "They should read the view, not the `customers` table.")
+
+
+def check_7_7(q):
+    if not _governed(q):
+        time.sleep(5)           # a tag created a moment ago may not be on the list yet
+    need(_governed(q), f"There is no governed tag called `{PRIVATE_TAG}` yet. If you have just created it, wait half a minute.")
+    for table in PHONES:
+        q._table(7, table)
+        rows = q.sql(f"SELECT column_name, tag_name FROM `{q.catalog}`.information_schema.column_tags "
+                     f"WHERE schema_name = '{q.schema(7)}' AND table_name = '{table}'").collect()
+        need(any(r["column_name"] == "phone" and r["tag_name"] == PRIVATE_TAG for r in rows), f"The column `phone` of `{table}` does not have the tag yet.")
+
+
+def check_7_8(q):
+    check_7_7(q)
+    for table, real in PHONES.items():
+        seen = {r["phone"] for r in q._table(7, table).select("phone").collect()}
+        need(not seen & {r[2] for r in real}, f"I can still read the phone numbers in `{table}`.")
+    # Tomorrow's table: only a policy covers a table that did not exist when it was written
+    new = q.full(7, "tomorrow")
+    try:
+        q.sql(f"CREATE OR REPLACE TABLE {new} AS SELECT 'Ulisses' AS name, '11 95550-0301' AS phone")
+        q.sql(f"ALTER TABLE {new} ALTER COLUMN phone SET TAGS ('{PRIVATE_TAG}' = '')")
+        for attempt in range(6):
+            hidden = q.spark.table(new).first()["phone"] != "11 95550-0301"
+            if hidden:
+                break
+            time.sleep(5)
+    finally:
+        q.sql(f"DROP TABLE IF EXISTS {new}")
+    need(hidden, "Those two tables are safe. Then I made a new one, with the same tag, and I could read everything in it. "
+         "Use one policy on the schema, and not a mask on each table.")
 
 
 def _made_by_pipeline(q, name, kind):
@@ -2598,6 +2652,43 @@ load()                          # now it knows the column
         GRANT SELECT ON VIEW customers_by_region TO `account users`
         """,
         "People can read a view without having access to the tables behind it."),
+    "7.7": M("The official label", check_7_7,
+        ["A governed tag is created once, for the whole account: Catalog > Govern > Governed Tags, or w.tag_policies.create_tag_policy in Python.",
+         "After it exists, put it on both columns: ALTER TABLE suppliers ALTER COLUMN phone SET TAGS ('horizon_quest_private' = ''), and the same for employees."],
+        """
+        from databricks.sdk import WorkspaceClient
+        from databricks.sdk.service import tags
+
+        w = WorkspaceClient()
+        name = "horizon_quest_private"
+        if name not in [t.tag_key for t in w.tag_policies.list_tag_policies()]:
+            w.tag_policies.create_tag_policy(tags.TagPolicy(tag_key=name))
+        for table in ("suppliers", "employees"):
+            spark.sql(f"ALTER TABLE {table} ALTER COLUMN phone SET TAGS ('{name}' = '')")
+        """,
+        "Anybody can write 'pii', 'PII' or 'personal' in a normal tag. A governed tag is the same word for everybody, and that is why a rule can trust it."),
+    "7.8": M("One rule for all of them", check_7_8,
+        ["First a function that receives the phone and returns something safe, like in mission 7.3. Then one policy on the schema.",
+         "CREATE POLICY a_name ON SCHEMA <CATALOG>.<SCHEMA> COLUMN MASK <CATALOG>.<SCHEMA>.your_function TO `account users` "
+         "FOR TABLES MATCH COLUMNS has_tag('horizon_quest_private') AS c ON COLUMN c. If it says 'Unknown tag policy key', the tag is too new: wait half a minute."],
+        """
+        import time
+
+        spark.sql("CREATE OR REPLACE FUNCTION hide_phone(phone STRING) RETURNS STRING RETURN concat('***', right(phone, 2))")
+        policy = '''
+            CREATE OR REPLACE POLICY hide_private ON SCHEMA <CATALOG>.<SCHEMA>
+            COLUMN MASK <CATALOG>.<SCHEMA>.hide_phone TO `account users`
+            FOR TABLES MATCH COLUMNS has_tag('horizon_quest_private') AS c ON COLUMN c'''
+        for attempt in range(15):
+            try:
+                spark.sql(policy)
+                break
+            except Exception as error:          # a new governed tag takes a moment to be known
+                if "Unknown tag policy key" not in str(error) or attempt == 14:
+                    raise
+                time.sleep(10)
+        """,
+        "This is attribute-based access control, ABAC. The game made a new table with the tag, and your rule protected it before anybody thought about it."),
 
     "5.1": M("The first belt", check_5_1,
         ["A pipeline is a list of tables and the queries that fill them. Pass it as text to quest.pipeline(...).",
@@ -2951,7 +3042,7 @@ PHASES = {
     4: {"title": "Time machine", "setup": setup_4},
     5: {"title": "Assembly line", "setup": setup_5, "clear": clear_5},
     6: {"title": "Autopilot", "setup": setup_6, "clear": clear_6},
-    7: {"title": "The vault", "setup": setup_7},
+    7: {"title": "The vault", "setup": setup_7, "clear": clear_7},
     8: {"title": "Delivery", "setup": setup_8, "clear": clear_8},
     9: {"title": "Second language", "setup": setup_9},
     10: {"title": "Cold cases", "setup": setup_10},

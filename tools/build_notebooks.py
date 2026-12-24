@@ -361,6 +361,7 @@ Right now the honest answer is "no idea".
 | `stores` | The list of stores. Not a secret |
 | `customers` | Names and emails. Very much a secret |
 | `orders` | Sales by region |
+| `suppliers`, `employees` | Names and phone numbers |
 
 `account users` is the group with everybody in your Databricks account. In a free account that is probably just you, and all the data is made up.
 """, [
@@ -394,6 +395,22 @@ Marketing wants to know how many customers there are in each region. They do not
 
 **Mission:** create a view called `customers_by_region` with the columns `region` and `customers` (how many),
 and let `account users` read it. They must not be able to read `customers` directly.
+""", SQL),
+    ("7.7 The official label", """
+The auditor is happy with `customers`. Then she turns the page: "And the phone numbers? And next year's tables?"
+
+You cannot put a mask on a table that does not exist yet. But you can start with a label that everybody uses in the same way.
+
+**Mission:** create a **governed** tag called `horizon_quest_private`, and put it on the column `phone` of `suppliers` and of `employees`.
+
+A new governed tag can take half a minute to be known everywhere.
+""", PY),
+    ("7.8 One rule for all of them", """
+Two tables today. Three hundred next year.
+
+**Mission:** hide the phone numbers of both tables with **one policy** on the schema `horizon_quest_p7`, for `account users`. It should find the columns by the tag `horizon_quest_private`.
+
+What people see instead is up to you, as long as it is not the number. The game will also create a new table with the same tag, to see if your rule covers it.
 """, SQL),
 ], """
 ### Next: `phase_8_delivery`
@@ -821,7 +838,7 @@ def silent(fn, *args):
         value = fn(*args)
     return value, out.getvalue().strip()[-300:]
 
-PHASES_TO_TEST = [1, 12]         # the ones that changed. For all of them: list(_engine.PHASES)
+PHASES_TO_TEST = [7]         # the ones that changed. For all of them: list(_engine.PHASES)
 
 original, report = copy.deepcopy(quest.state), {}
 report["question_bank"] = "PASS" if len(_engine.bank().EXAM) == 135 else "FAIL"
