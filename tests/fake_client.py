@@ -10,6 +10,8 @@ import shutil
 from pathlib import Path
 from types import SimpleNamespace as Obj
 
+import yaml
+
 from databricks.sdk.errors import NotFound, ResourceConflict
 from databricks.sdk.service import jobs
 
@@ -34,7 +36,7 @@ class FakeClient:
                              get_update=lambda p, u: Obj(update=Obj(state=enum(self.pipes[p].state))),
                              list_pipeline_events=lambda p, max_results: self.pipes[p].errors)
         self.api_client = Obj(do=lambda method, path, query: self.delete_pipeline(path.split("/")[-1], query["cascade"] == "true"))
-        self.jobs = Obj(list=lambda name: [j for j in self.job_list.values() if j.settings.name == name],
+        self.jobs = Obj(list=lambda name=None: [j for j in self.job_list.values() if name in (None, j.settings.name)],
                         get=lambda i: self.job_list[i], create=self.create_job, update=self.update_job,
                         delete=lambda job_id: self.job_list.pop(job_id), run_now=self.run_now,
                         list_runs=lambda job_id: [r for r in reversed(self.run_list.values()) if r.job_id == job_id],
@@ -100,6 +102,26 @@ class FakeClient:
             pipeline.errors = [Obj(message=str(e), level=enum("ERROR"), origin=Obj(update_id=update))]
         return Obj(update_id=update)
 
+    # ---- bundles: what `databricks bundle deploy -t target` does, for the bundle of phase 12
+    def deploy(self, folder, target="dev"):
+        with open(f"{folder}/databricks.yml") as f:
+            config = yaml.safe_load(f)
+        chosen = config["targets"][target]
+        text = json.dumps(config["resources"]["jobs"]["launch"])
+        for name, variable in config.get("variables", {}).items():
+            text = text.replace(f"${{var.{name}}}", chosen.get("variables", {}).get(name, variable["default"]))
+        settings = jobs.JobSettings.from_dict(json.loads(text))
+        if chosen["mode"] == "development":
+            settings.name = f"[dev ana] {settings.name}"
+        self.folders.add("/Workspace/Users/ana@example.com/.bundle/horizon_quest_bundle")
+        old = next((j for j in self.job_list.values() if j.settings.name == settings.name), None)
+        if old:
+            old.settings = settings
+            return old
+        job = Obj(job_id=next(self.ids), settings=settings)
+        self.job_list[job.job_id] = job
+        return job
+
     # ---- jobs
     def create_job(self, name, tasks=None, **rest):
         job = Obj(job_id=next(self.ids), settings=jobs.JobSettings(name=name, tasks=tasks, **rest))
@@ -107,7 +129,7 @@ class FakeClient:
         return job
 
     def update_job(self, job_id, new_settings):
-        for field in ("tasks", "schedule", "trigger", "parameters"):
+        for field in ("tasks", "schedule", "trigger", "parameters", "timeout_seconds"):
             if getattr(new_settings, field) is not None:
                 setattr(self.job_list[job_id].settings, field, getattr(new_settings, field))
 
@@ -151,6 +173,9 @@ class FakeClient:
                 results[task.task_key] = "UPSTREAM_FAILED"
                 continue
             try:
+                if task.spark_python_task:
+                    results[task.task_key] = "SUCCESS"
+                    continue
                 if task.for_each_task:
                     for item in json.loads(fill(task.for_each_task.inputs)):
                         given = task.for_each_task.task.notebook_task.base_parameters

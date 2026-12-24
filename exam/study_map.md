@@ -49,9 +49,9 @@ Every topic of the [official exam guide](https://www.databricks.com/learn/certif
 | Topic | Where |
 |---|---|
 | Git folders: branches, commits, pull requests | Notes of phase 8 |
-| Variables and overrides for dev, test and prod | Mission 8.3; notes of phase 8 |
-| Bundles | Missions 8.3 and 8.4; notes of phase 8 |
-| Databricks CLI | Notes of phase 8 |
+| Variables and overrides for dev, test and prod | Missions 8.3 and 12.2; notes of phases 8 and 12 |
+| Bundles | Missions 8.3, 8.4 and 12.1 to 12.5; notes of phase 8 |
+| Databricks CLI | Missions 12.1, 12.3 and 12.5; notes of phases 8 and 12 |
 
 ## Troubleshooting and optimization (10%)
 

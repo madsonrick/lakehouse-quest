@@ -287,6 +287,38 @@ spark.sql("DROP TABLE IF EXISTS {schema}.orders_today")
 """,
 }
 
+# Phase 12: the bundle has two mistakes
+LAUNCH_JOB = "horizon_quest_launch"
+LAUNCH_BUNDLE = """bundle:
+  name: horizon_quest_bundle
+
+targets:
+  dev:
+    mode: development
+  prod:
+    mode: production
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
+
+resources:
+  jobs:
+    launch:
+      name: horizon_quest_launch
+      timeout_seconds: 600
+      tasks:
+        - task_key: greet
+          environment_key: default
+          spark_python_task:
+            python_file: ./greeting.py
+            parameters: ["Hello"]
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "2"
+"""
+GREET = "import sys\n\nprint(sys.argv[1])\n"
+MESSAGES = {"dev": "This is a test", "prod": "Good morning, director"}
+
 # Phase 9: the sign-up form was sent twice by some people, with other spaces and capitals
 MEMBERS = [(1, "Ana Souza", "2026-01-15", 120), (2, "Bruno Lima", "2026-01-20", None), (3, "Carla Dias", "2026-02-03", 45),
            (4, "Davi Rocha", "2026-02-11", 300), (5, "Elisa Prado", "2026-02-28", None), (6, "Fabio Nunes", "2026-03-02", 15),
@@ -439,6 +471,8 @@ class Quest:
         self.phase = None
         self.users_root = "/Workspace/Users"
         self._client = None
+        self.repo = Path(globals().get("__file__", ".")).resolve().parent.parent
+        self.by_hand = None         # the tests put a function here, to play the missions that need a person
         self.state = self._read_save()
 
     # ---- helpers
@@ -460,6 +494,8 @@ class Quest:
         return self._client
 
     def folder(self, phase):
+        if phase == 12:             # inside the Git folder of the game, because the bundle editor asks for one
+            return f"{self.repo}/my_bundle"
         return f"{self.users_root}/{self.client.current_user.me().user_name}/{self.schema(phase)}"
 
     def _upload_notebook(self, path, text, language):
@@ -551,7 +587,7 @@ class Quest:
         print(f"PHASE {phase}: {info['title']}\n")
         print(f"  Catalog: {self.catalog}\n  Schema:  {self.schema(phase)}"
               + (f"\n  Files:   {self.landing(phase)}" if phase in (1, 2, 5) else "")
-              + (f"\n  Folder:  {self.folder(phase)}" if phase in (6, 8, 11) else "") + "\n")
+              + (f"\n  Folder:  {self.folder(phase)}" if phase in (6, 8, 11, 12) else "") + "\n")
         self._missions(phase)
 
     def restart(self, phase):
@@ -562,6 +598,8 @@ class Quest:
             self.state["missions"].pop(m, None)
         if phase == 0:
             self.state["events"] = []
+        if phase == 12:
+            self.state["events"] = [e for e in self.state["events"] if e != "meddled"]
         self._write_save()
         self._build(phase)
         self.start(phase)
@@ -638,6 +676,9 @@ class Quest:
             print("Rebuilding what you had finished in this phase...")
         if phase == 5:
             done = done[-1:]     # each solution contains the previous ones, and every run takes a minute
+        if self.by_hand is None and any("manual" in MISSIONS[m] for m in done):
+            print("The game cannot deploy for you. If you want the jobs back, deploy the bundle again.")
+            done = [m for m in done if "manual" not in MISSIONS[m]]
         for m in done:
             self._use(phase)     # each time: the schema may have been created by the previous mission
             self.play_solution(m, rebuilding=True)
@@ -719,6 +760,25 @@ class Quest:
         need(len(found) == 1, f"There are {len(found)} jobs called `{name}`. Delete the extra ones in Jobs & Pipelines.")
         return self.client.jobs.get(found[0].job_id)
 
+    # ---- deployed bundles (phase 12)
+    def _deployed(self, target):
+        """The job that the bundle created in a target, or None."""
+        for job in self.client.jobs.list():
+            name = job.settings.name or ""
+            if name == LAUNCH_JOB if target == "prod" else name.startswith("[dev") and name.endswith(LAUNCH_JOB):
+                return self.client.jobs.get(job.job_id)
+        return None
+
+    def meddle(self):
+        """Somebody changes your deployed job by hand (phase 12)."""
+        from databricks.sdk.service import jobs
+        job = self._deployed("dev")
+        if job is None:
+            raise ValueError("There is no deployed job to change yet. Do mission 12.3 first.")
+        self.client.jobs.update(job_id=job.job_id, new_settings=jobs.JobSettings(timeout_seconds=60))
+        self._event("meddled")
+        print("Somebody opened your job on the screen and set its time limit to 60 seconds. \"Just for a test.\"")
+
     # ---- missions
     def _mission(self, mission):
         mission = str(mission)
@@ -780,6 +840,10 @@ class Quest:
     def play_solution(self, mission, rebuilding=False):
         """Run the reference solution (used to rebuild a phase and by the autoplay test)."""
         text = self.solution(mission)
+        if "manual" in MISSIONS[mission]:
+            if self.by_hand is None:
+                raise RuntimeError(f"Mission {mission} needs a person: {text}")
+            return self.by_hand(mission)
         if rebuilding and "replay" in MISSIONS[mission]:
             text = self._fill(mission, dedent(MISSIONS[mission]["replay"]).strip())
         if text.startswith("%sql"):
@@ -969,6 +1033,7 @@ class Quest:
             quest.deliver("...")    receive a new file (phases 2 and 5)
             quest.pipeline("...")   save and run your pipeline (phase 5)
             quest.run_pipeline()    run it again
+            quest.meddle()          somebody changes your job (phase 12)
             quest.quiz(n)           five questions about a phase
             quest.exam()            practice exam: 45 questions, 90 minutes
             quest.answer("1b 2c")   answer the quiz or the exam
@@ -986,14 +1051,15 @@ class Quest:
         names = [GAME_SCHEMA] + [self.schema(p) for p in PHASES]
         if not confirm:
             print("This permanently deletes these schemas and everything in them, including your save:\n  "
-                  + "\n  ".join(names) + "\n\nIt also deletes the pipeline, the jobs and the workspace folders of phases 5, 6, 8 and 11."
+                  + "\n  ".join(names) + "\n\nIt also deletes the pipeline, the jobs and the workspace folders of phases 5, 6, 8, 11 and 12."
                   "\n\nTo go ahead, run quest.uninstall(confirm=True)")
             return
         for phase, info in PHASES.items():
             if "clear" in info and self._schema_exists(phase):
                 info["clear"](self)
-        if self._schema_exists(8) and os.path.isdir(self.folder(8)):
-            os.rmdir(self.folder(8))
+        for phase in (8, 12):
+            if self._schema_exists(phase) and os.path.isdir(self.folder(phase)):
+                os.rmdir(self.folder(phase))
         for name in names:
             self.sql(f"DROP SCHEMA IF EXISTS `{self.catalog}`.`{name}` CASCADE")
         print("Game removed. To install it again, start a new session first.")
@@ -1114,7 +1180,10 @@ def clear_8(q):
     Files written with open() reach the workspace a little later. If the folder is deleted
     in the meantime, that late write fails and stops the notebook.
     """
-    folder = q.folder(8)
+    _empty(q.folder(8))
+
+
+def _empty(folder):
     for name in os.listdir(folder) if os.path.isdir(folder) else []:
         path = f"{folder}/{name}"
         shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
@@ -1159,6 +1228,28 @@ def clear_11(q):
     for job in list(q.client.jobs.list(name=SMART_JOB)):
         q.client.jobs.delete(job_id=job.job_id)
     _delete_folder(q, 11)
+
+
+def setup_12(q):
+    _schema(q, 12)
+    os.makedirs(q.folder(12), exist_ok=True)
+    for name, text in (("databricks.yml", LAUNCH_BUNDLE), ("greet.py", GREET)):
+        with open(f"{q.folder(12)}/{name}", "w") as f:
+            f.write(text)
+
+
+def clear_12(q):
+    """Remove what the bundle deployed, and what it remembers about it."""
+    from databricks.sdk.errors import NotFound
+    for job in [q._deployed("dev"), q._deployed("prod")]:
+        if job:
+            q.client.jobs.delete(job_id=job.job_id)
+    try:
+        me = q.client.current_user.me().user_name
+        q.client.workspace.delete(f"/Workspace/Users/{me}/.bundle/horizon_quest_bundle", recursive=True)
+    except NotFound:
+        pass
+    _empty(q.folder(12))
 
 
 # ---------------------------------------------------------------- checks
@@ -1753,9 +1844,9 @@ def check_8_2(q):
         need(not survived, f"I broke final_price on purpose ({bug}) and your tests did not notice.")
 
 
-def _bundle(q):
+def _bundle(q, phase=8):
     import yaml
-    text = q._read(8, "databricks.yml")
+    text = q._read(phase, "databricks.yml")
     try:
         config = yaml.safe_load(text)
     except yaml.YAMLError as e:
@@ -1954,6 +2045,67 @@ def check_10_6(q):
     _matches(q, "prescriptions", "case_id", "treatment", PRESCRIPTIONS, TREATMENTS)
 
 
+def _launch(q):
+    """The bundle of phase 12, and its only Python task."""
+    config = _bundle(q, 12)
+    job = _dict(_dict(_dict(config.get("resources")).get("jobs")).get("launch"))
+    need(job.get("name") == LAUNCH_JOB, f"Keep the job `launch`, with the name {LAUNCH_JOB}.")
+    tasks = job.get("tasks") or []
+    need(tasks and _dict(_dict(tasks[0]).get("spark_python_task")), "Keep the task that runs the Python file.")
+    return config, job, tasks[0]["spark_python_task"]
+
+
+def check_12_1(q):
+    config, _, task = _launch(q)
+    path = str(task.get("python_file", ""))
+    need(os.path.normpath(path) == "greet.py", f"The bundle runs {path}, but there is no such file in the folder.")
+    targets = _dict(config.get("targets"))
+    need({"dev", "prod"} <= set(targets), "Keep both targets, dev and prod.")
+    need(_dict(targets["dev"]).get("default") is True and not _dict(targets["prod"]).get("default"),
+         "The path is right. But if nobody says which target, which one is it? Make `dev` the default.")
+
+
+def check_12_2(q):
+    check_12_1(q)
+    config, _, task = _launch(q)
+    variable = _dict(config.get("variables")).get("message")
+    need(variable is not None, "The bundle has no variable called `message` (variables > message > default).")
+    need(_dict(variable).get("default") == MESSAGES["dev"], f"The default of `message` should be: {MESSAGES['dev']}")
+    need(task.get("parameters") == ["${var.message}"], "The task does not use the variable yet: parameters: [\"${var.message}\"]")
+    special = _dict(_dict(config["targets"]["prod"]).get("variables")).get("message")
+    need(special == MESSAGES["prod"], f"In the target prod, `message` should be: {MESSAGES['prod']}")
+
+
+def _message(job):
+    task = (job.settings.tasks or [None])[0]
+    return (task.spark_python_task.parameters or [None])[0] if task and task.spark_python_task else None
+
+
+def check_12_3(q):
+    check_12_2(q)
+    job = q._deployed("dev")
+    need(job, "I can't find the job of the target dev. Its name should look like [dev your_name] horizon_quest_launch. Did the deployment finish without errors?")
+    need(_message(job) == MESSAGES["dev"], f"The job is there, but its message is: {_message(job)}. Deploy again, with the file as it is now.")
+    runs = list(q.client.jobs.list_runs(job_id=job.job_id))
+    need(runs, "Deployed. Now run it once.")
+    need(any(r.state and r.state.result_state and r.state.result_state.value == "SUCCESS" for r in runs), "It has started, but no run has ended well yet. Wait a minute, or look at the error.")
+
+
+def check_12_4(q):
+    need("meddled" in q.state["events"], "Nobody has touched your job yet. Run quest.meddle()")
+    job = q._deployed("dev")
+    need(job, "The job of the target dev is gone. Deploy it again.")
+    need(job.settings.timeout_seconds == 600, f"The time limit is still {job.settings.timeout_seconds} seconds. In the bundle, it is 600.")
+
+
+def check_12_5(q):
+    check_12_2(q)
+    job = q._deployed("prod")
+    need(job, "I can't find the job of the target prod. Its name is horizon_quest_launch, with nothing in front.")
+    need(_message(job) == MESSAGES["prod"], f"The production job says: {_message(job)}. It should say: {MESSAGES['prod']}")
+    need(q._deployed("dev"), "Production is there, but the dev job is gone. They should live side by side.")
+
+
 # ---------------------------------------------------------------- missions
 PYSPARK = "from pyspark.sql import functions as F\n"
 BRONZE = """CREATE OR REFRESH STREAMING TABLE bronze_orders AS
@@ -2029,6 +2181,12 @@ CLEAN = """clean_up = jobs.Task(
     notebook_task=jobs.NotebookTask(notebook_path="<FOLDER>/clean_up"))
 """
 FIND_SMART = 'job_id = next(iter(w.jobs.list(name="horizon_quest_smart"))).job_id\n'
+
+
+FIXED_BUNDLE = LAUNCH_BUNDLE.replace("./greeting.py", "./greet.py").replace("mode: development", "mode: development\n    default: true")
+FINAL_BUNDLE = (FIXED_BUNDLE.replace('["Hello"]', '["${var.message}"]')
+                .replace("targets:", "variables:\n  message:\n    default: This is a test\n\ntargets:")
+                .replace("    mode: production\n", "    mode: production\n    variables:\n      message: Good morning, director\n"))
 
 
 def _smart_update(tasks):
@@ -2737,6 +2895,52 @@ newest_first = Window.partitionBy("member_id").orderBy(F.col("visit_date").desc(
         '    table_update=jobs.TableUpdateTriggerConfiguration(table_names=["<CATALOG>.<SCHEMA>.arrivals"]))\n'
         "w.jobs.update(job_id=job_id, new_settings=jobs.JobSettings(trigger=trigger))\n",
         "If the data decides when the work starts, let the data start it. A schedule would be too early or too late."),
+
+    "12.1": M("Before it leaves the harbour", check_12_1,
+        ["There are two problems: a file that does not exist, and a target that nobody chose.",
+         "Look at python_file, and compare it with the files in the folder. Then add default: true to the target dev."],
+        "code = '''\n" + FIXED_BUNDLE + "'''\nwith open(\"<FOLDER>/databricks.yml\", \"w\") as f:\n    f.write(code)\n",
+        "validate finds problems like these in seconds, and changes nothing. Make it the first step, every time."),
+    "12.2": M("One file, two voices", check_12_2,
+        ["A variable has three parts: you declare it, you use it, and a target can change it.",
+         "Declare it under variables > message > default. Use it with ${var.message}. Then add variables > message inside the target prod."],
+        "code = '''\n" + FINAL_BUNDLE + "'''\nwith open(\"<FOLDER>/databricks.yml\", \"w\") as f:\n    f.write(code)\n",
+        "Two copies of a file are never equal for long. One file with a variable cannot disagree with itself."),
+    "12.3": M("Launch", check_12_3,
+        ["The game cannot do this one for you. Use the Deployments icon next to databricks.yml, or the web terminal.",
+         "In the web terminal: cd to the folder, and then databricks bundle validate, databricks bundle deploy, and databricks bundle run launch"],
+        """
+        In the web terminal:
+
+            cd "<FOLDER>"
+            databricks bundle validate
+            databricks bundle deploy
+            databricks bundle run launch
+
+        On the screen: open databricks.yml, click the Deployments icon, choose dev, press Deploy, and then run the job from the list.
+        """,
+        "Without -t, the default target is used. That is why dev should be the default.", manual=True),
+    "12.4": M("Somebody clicked", check_12_4,
+        ["Run quest.meddle() first. Then think: which one is right, the job on the screen or the file?",
+         "Do not repair the job on the screen. Deploy the bundle again, to dev."],
+        """
+        Run quest.meddle() and then deploy again, just as in mission 12.3:
+
+            databricks bundle deploy
+        """,
+        "The files are the truth. A change by hand lasts until the next deployment, and nobody can see who made it or why.", manual=True),
+    "12.5": M("The real thing", check_12_5,
+        ["The same file, the other target.",
+         "In the web terminal: databricks bundle deploy -t prod. On the screen, choose prod in the Deployments panel."],
+        """
+        In the web terminal:
+
+            cd "<FOLDER>"
+            databricks bundle deploy -t prod
+
+        On the screen: choose prod in the Deployments panel, and press Deploy.
+        """,
+        "In a company, a person would not do this. A pull request is approved, and an automatic process deploys with a service principal.", manual=True),
 }
 
 PHASES = {
@@ -2752,6 +2956,7 @@ PHASES = {
     9: {"title": "Second language", "setup": setup_9},
     10: {"title": "Cold cases", "setup": setup_10},
     11: {"title": "Crossroads", "setup": setup_11, "clear": clear_11},
+    12: {"title": "Launch", "setup": setup_12, "clear": clear_12},
 }
 for _n, _info in PHASES.items():
     _info["missions"] = [m for m in MISSIONS if m.startswith(f"{_n}.")]

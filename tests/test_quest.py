@@ -42,7 +42,16 @@ def quest(spark, tmp_path, monkeypatch):
         local.sql(f"DROP SCHEMA IF EXISTS `spark_catalog`.`{s}` CASCADE")
     local.dropped.clear()
     game = engine.Quest(local)
-    game.users_root = str(tmp_path)
+    game.users_root, game.repo = str(tmp_path), tmp_path
+
+    def by_hand(mission):
+        if mission == "12.4":
+            game.meddle()
+        job = client.deploy(game.folder(12), "prod" if mission == "12.5" else "dev")
+        if mission == "12.3":
+            client.jobs.run_now(job_id=job.job_id)
+
+    game.by_hand = by_hand
     return game
 
 
@@ -167,13 +176,13 @@ def test_tables_left_by_a_deleted_pipeline(quest):
 
 
 def test_uninstall_removes_everything(quest):
-    for phase in (5, 6, 8):
+    for phase in (5, 6, 8, 12):
         quest.start(phase)
     solve(quest, "5.1", "6.1", "8.1")
     client = quest.client
     quest.uninstall(confirm=True)
     assert not client.pipes and not client.job_list
-    assert not client.folders and not os.path.exists(quest.folder(8))
+    assert not client.folders and not os.path.exists(quest.folder(8)) and not os.path.exists(quest.folder(12))
     assert not any(quest._schema_exists(p) for p in engine.PHASES)
 
 
@@ -267,6 +276,31 @@ def test_smart_job_traps(quest):
     assert not quest.check("11.2") and quest.check("11.1")
     job.settings.parameters = [jobs.JobParameterDefinition(name="day", default="")]
     assert not quest.check("11.1")
+
+
+def test_bundle_traps(quest, capsys):
+    quest.start(12)
+    file = f"{quest.folder(12)}/databricks.yml"
+    solve(quest, "12.1")
+    with pytest.raises(ValueError):
+        quest.meddle()                                                      # nothing is deployed yet
+    copied = engine.FINAL_BUNDLE.replace("    variables:\n      message: Good morning, director\n", "")
+    with open(file, "w") as f:
+        f.write(copied)
+    assert not quest.check("12.2")                                          # prod says the same as dev
+    solve(quest, "12.2")
+    job = quest.client.deploy(quest.folder(12))
+    assert not quest.check("12.3")                                          # deployed, but never run
+    solve(quest, "12.3")
+    assert not quest.check("12.4")
+    quest.meddle()
+    assert not quest.check("12.4") and job.settings.timeout_seconds == 60
+    solve(quest, "12.4", "12.5")
+    quest.by_hand = None                                                    # a real player
+    quest.rebuild(12)
+    assert "cannot deploy for you" in capsys.readouterr().out
+    assert quest.check("12.2") and not quest.check("12.3") and quest.is_done("12.3")
+    assert not quest.client.job_list
 
 
 def test_weak_tests_are_caught(quest):

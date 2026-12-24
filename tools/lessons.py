@@ -79,6 +79,12 @@ count_new ──► any_new? ───────► load_orders ──► each
                  │                              south, north...
                  └── no: the rest is skipped
 """,
+    12: """
+databricks.yml ──► validate ──► deploy ──► [dev you] horizon_quest_launch
+   (12.1, 12.2)                 (12.3)
+                        └─────► deploy -t prod ──► horizon_quest_launch
+                                (12.5)
+""",
 }
 
 LESSONS = {
@@ -1197,6 +1203,98 @@ w.jobs.update(job_id=job_id, new_settings=jobs.JobSettings(trigger=trigger))
 
 For a table, it is `table_update`, with a list of full names in `table_names`.
 """,
+    # ------------------------------------------------------------ 12. Launch
+    "12.1": """
+Before you deploy a bundle, ask for its opinion:
+
+```
+databricks bundle validate
+```
+
+It reads the files and tells you what does not make sense: a path that does not exist, a word in the wrong place, a missing target. It changes nothing in the workspace.
+
+A target can be the **default**, the one that is used when you do not say which:
+
+```yaml
+targets:
+  rehearsal:
+    mode: development
+    default: true
+```
+
+The safe choice is the one where a mistake costs nothing. Nobody should reach production by forgetting a word.
+""",
+    "12.2": """
+What changes from one place to another goes into a **variable**. You declare it once, use it anywhere, and each target can give it another value.
+
+```yaml
+variables:
+  menu:
+    default: tasting_menu
+
+targets:
+  opening_night:
+    variables:
+      menu: full_menu
+```
+
+In the rest of the file, you write it like this:
+
+```yaml
+parameters: ["${var.menu}"]
+```
+
+The value inside the target wins over the default. This is how one file serves development, tests and production, each with its own catalog, names and sizes.
+""",
+    "12.3": """
+**Deploy** creates in the workspace what the files describe. If it already exists, it is updated.
+
+There are two ways to do it in Databricks:
+
+| Where | How |
+|---|---|
+| On the screen | Open `databricks.yml`, click the **Deployments** icon (a rocket), choose the target and press **Deploy**. Then run the job from the list of resources |
+| In the **web terminal** | The commands below. They are also the ones in the exam |
+
+```
+databricks bundle validate
+databricks bundle deploy
+databricks bundle run morning_menu
+```
+
+The last word is the **key** of the job in the file, and not its name on the screen.
+
+In development mode, your name goes in front of everything, so two people can deploy the same bundle without a fight.
+""",
+    "12.4": """
+A deployed job can still be changed on the screen. When that happens, the job and the file no longer agree. This is called **drift**.
+
+Which one is right? With bundles, always **the file**. It is in Git, somebody reviewed it, and you can see who changed what.
+
+So you have two choices:
+
+- The change was a mistake: deploy again, and the job goes back to what the file says
+- The change was a good idea: write it in the file, and then deploy
+
+What you should not do is repair the job by hand. The next deployment would undo your work.
+""",
+    "12.5": """
+To deploy to another target, you say its name:
+
+```
+databricks bundle deploy -t opening_night
+```
+
+`mode: production` is more strict, and changes other things:
+
+| | development | production |
+|---|---|---|
+| Your name in front | Yes | No |
+| Schedules and triggers | Paused | As in the file |
+| Who should deploy | You | An automatic process, with a service principal |
+
+To remove what a target created, there is `databricks bundle destroy -t opening_night`. It asks before it does it. Read the question.
+""",
 }
 
 # What the certification exam asks and the missions do not show. One heading per idea, always as a choice:
@@ -1624,6 +1722,37 @@ In the settings of another task, write `{{tasks.count_rows.values.new_rows}}`. I
 | "Load last Tuesday again" | A job parameter |
 | "As soon as the other team finishes their table" | Table update trigger |
 """],
+    12: ["""
+### From an idea to production
+
+| Step | Who does it |
+|---|---|
+| 1. Change the files in a branch | You |
+| 2. `bundle deploy` to dev, and try it | You |
+| 3. Open a pull request | You |
+| 4. Run the tests and `bundle validate` | CI, automatically |
+| 5. Review and merge | Somebody else |
+| 6. `bundle deploy -t prod` | CD, automatically, with a service principal |
+
+If a question asks why a person should not deploy to production from a laptop: nobody reviewed it, and it depends on that person's permissions.
+""", """
+### Where does the value come from?
+
+A variable can get its value in several places. From the strongest to the weakest:
+
+1. The command: `databricks bundle deploy --var="message=Hi"`
+2. An environment variable: `BUNDLE_VAR_message`
+3. A file called `variable-overrides.json`, if there is one
+4. The target
+5. The default
+
+If none of them has a value, the deployment fails.
+""", """
+### What the CLI needs
+
+- On your computer, you install it and sign in with `databricks auth login`. In the web terminal, both are already done
+- In an automatic process, it signs in as a **service principal**, and the secrets come from the CI system, never from the files
+"""],
 }
 
 # Objectives of the official exam guide (August 2026), in our own words, and where the game explains them.
@@ -1658,9 +1787,9 @@ STUDY_MAP = [
     ]),
     ("CI/CD (10%)", [
         ("Git folders: branches, commits, pull requests", "Notes of phase 8"),
-        ("Variables and overrides for dev, test and prod", "Mission 8.3; notes of phase 8"),
-        ("Bundles", "Missions 8.3 and 8.4; notes of phase 8"),
-        ("Databricks CLI", "Notes of phase 8"),
+        ("Variables and overrides for dev, test and prod", "Missions 8.3 and 12.2; notes of phases 8 and 12"),
+        ("Bundles", "Missions 8.3, 8.4 and 12.1 to 12.5; notes of phase 8"),
+        ("Databricks CLI", "Missions 12.1, 12.3 and 12.5; notes of phases 8 and 12"),
     ]),
     ("Troubleshooting and optimization (10%)", [
         ("Run history, and comparing with earlier runs", "Mission 10.4; notes of phase 6"),

@@ -706,9 +706,64 @@ The orders arrive at two, or at four, or at six. No schedule is right.
 **Mission:** make the job start when the table `arrivals` is updated. Leave the trigger **paused**, so the game does not spend your free quota.
 """, JOBS),
 ], """
-### You can stop looking at the clock
+### Next: `phase_12_launch`
 
-Now try the practice exam, in `exam/practice_exam`.
+The last step: your work leaves the notebook.
+""")
+
+phase(12, "phases/phase_12_launch.ipynb", """
+# Phase 12: Launch
+
+In phase 8, you wrote a `databricks.yml`, and nobody ever deployed it. Today is the day.
+
+The game has put a small bundle in the folder printed below, `my_bundle`. It has two files: `databricks.yml` and `greet.py`, which prints a message. The bundle has problems. Of course it does.
+
+**This phase is different.** Databricks does not allow a notebook to use its command line, so you will deploy yourself, and the game looks at what appears. There are two ways:
+
+- **The screen:** open `databricks.yml` in the workspace and look for the **Deployments** icon
+- **The web terminal:** a black window where you type commands. The first one is `cd`, with the folder printed below
+
+Play phase 8 first.
+""", [
+    ("12.1 Before it leaves the harbour", """
+The person who wrote this bundle was in a hurry. It does not even pass the first test.
+
+**Mission:** find and fix the two problems in `databricks.yml`:
+- it runs a file that does not exist
+- when nobody says which target, there is no answer. It should be `dev`
+
+You can edit the file on the screen, or write it from Python.
+""", PY),
+    ("12.2 One file, two voices", """
+Last year, somebody sent "Hello, test test 123" to the director.
+
+**Mission:** add a variable called `message`, and use it as the parameter of the task, in place of `"Hello"`:
+- by default: `This is a test`
+- in the target `prod`: `Good morning, director`
+""", PY),
+    ("12.3 Launch", """
+Everybody is looking at you.
+
+**Mission:** deploy the bundle to `dev`, and run its job once.
+""", "# This one is not done here. Deploy, run the job, and come back to check.\n"),
+    ("12.4 Somebody clicked", """
+You go for a coffee. When you come back, something has changed.
+
+**Mission:** run `quest.meddle()`. Then put things right, without repairing the job by hand.
+""", "quest.meddle()\n"),
+    ("12.5 The real thing", """
+It works. The director is waiting.
+
+**Mission:** deploy the same bundle to `prod`.
+""", "# This one is not done here either.\n"),
+], """
+### That was the last one
+
+From a pile of messy files to a job in production, described in a file, that anybody on the team can deploy.
+
+To remove the two jobs of this phase, use `databricks bundle destroy` for each target, or `quest.restart(12)`, which also erases your progress in it.
+
+Now try the practice exam, in `exam/practice_exam`. And tell me what you thought: [open an issue](https://github.com/madsonrick/lakehouse-quest/issues).
 """)
 
 
@@ -754,9 +809,9 @@ notebook("tests/autoplay.ipynb", [("markdown", """
 # Autoplay: tests the game on a real workspace
 
 For maintainers. Solves every mission with the reference solution, checking that each one **fails before** and **passes after**.
-Then it rebuilds each phase from the save.
+Then it rebuilds each phase from the save. Run it in a new session.
 
-**This erases the tables of every phase it tests in this workspace.** Your save is put back at the end.
+**This erases the tables of every phase it tests in this workspace.** At the end, your save is put back, and each phase is rebuilt from it.
 """), ("code", LOADER), ("code", '''
 import contextlib, copy, io, json, time
 
@@ -766,7 +821,7 @@ def silent(fn, *args):
         value = fn(*args)
     return value, out.getvalue().strip()[-300:]
 
-PHASES_TO_TEST = [1, 2, 9, 10, 11]         # the ones that changed. For all of them: list(_engine.PHASES)
+PHASES_TO_TEST = [1, 12]         # the ones that changed. For all of them: list(_engine.PHASES)
 
 original, report = copy.deepcopy(quest.state), {}
 report["question_bank"] = "PASS" if len(_engine.bank().EXAM) == 135 else "FAIL"
@@ -781,7 +836,8 @@ try:
             report[f"start_{phase}"] = f"ERROR {type(e).__name__}: {str(e)[:300]}"
             print("start", phase, report[f"start_{phase}"])
             continue
-        for m in info["missions"]:
+        automatic = [m for m in info["missions"] if "manual" not in _engine.MISSIONS[m]]     # a person has to deploy
+        for m in automatic:
             t = time.time()
             try:
                 before = bool(silent(quest.check, m)[0])
@@ -796,7 +852,7 @@ try:
         try:
             silent(quest.rebuild, phase)
             lost = {}
-            for m in info["missions"]:
+            for m in automatic:
                 ok, message = silent(quest.check, m)
                 if not ok:
                     lost[m] = message
@@ -807,6 +863,11 @@ try:
 finally:
     quest.state = original
     quest._write_save()
+    for phase in PHASES_TO_TEST:               # do not leave the missions solved for the next player
+        try:
+            silent(quest.rebuild, phase)
+        except Exception as e:
+            print("Could not tidy up phase", phase, "-", str(e)[:200], "- run quest.rebuild in a new session.")
 
 print(json.dumps(report, indent=2))
 ''')])
